@@ -1,0 +1,52 @@
+{
+  "n": 2965,
+  "first": "07001",
+  "first_date": "2007-05-30",
+  "last": "26147",
+  "last_date": "2026-12-23",
+  "train_end": "21099",
+  "validation_start": "21100",
+  "validation_end": "23099",
+  "holdout_start": "23100",
+  "holdout_end": "26147",
+  "train_n": 2165,
+  "validation_n": 300,
+  "test_n": 500,
+  "front_stats": {
+    "expected_number_count": 423.57142857142856,
+    "least_count": 360,
+    "most_count": 508,
+    "mean_sum": 91.67048903878583,
+    "theory_mean_sum": 90.0,
+    "mean_span": 24.08026981450253,
+    "theory_mean_span": 24.0,
+    "any_consecutive": 0.49645868465430015,
+    "theory_any_consecutive": 0.47660427807486627,
+    "mean_overlap": 0.7273954116059379,
+    "theory_mean_overlap": 0.7142857142857143,
+    "max_omission": 68,
+    "null_median_max_omission": 64.0
+  },
+  "back_stats": {
+    "expected_number_count": 494.16666666666663,
+    "least_count": 465,
+    "most_count": 527,
+    "mean_sum": 13.11602023608769,
+    "theory_mean_sum": 13.0,
+    "mean_span": 4.375379426644182,
+    "theory_mean_span": 4.333333333333333,
+    "any_consecutive": 0.1703204047217538,
+    "theory_any_consecutive": 0.16666666666666663,
+    "mean_overlap": 0.3275978407557355,
+    "theory_mean_overlap": 0.3333333333333333,
+    "max_omission": 41,
+    "null_median_max_omission": 49.0
+  },
+  "optional_notes": [
+    "35球 XGBoost 已运行",
+    "35球 LSTM 跳过：ModuleNotFoundError: No module named 'torch'",
+    "12球 XGBoost 已运行",
+    "12球 LSTM 跳过：ModuleNotFoundError: No module named 'torch'"
+  ],
+  "advanced_requested": true
+}

@@ -1,0 +1,12 @@
+model,front_weight,back_weight
+Bayes_all,0.0,0.2
+Hot30,0.0,0.0
+Cold30,0.0,0.0
+Omission,0.0,0.0
+Markov,0.0,0.0
+Logistic,0.0,0.0
+RandomForest,0.0,0.0
+HistGradientBoosting,0.0,0.0
+LagMLP,0.0,0.0
+Uniform,1.0,0.8
+XGBoost,0.0,0.0
