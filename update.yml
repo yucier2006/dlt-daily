@@ -1,0 +1,49 @@
+name: 更新大乐透
+
+on:
+  schedule:
+    - cron: '0 1 * * *'   # 北京 09:00，多伦多前一天 20:00
+    - cron: '0 9 * * *'   # 北京 17:00，多伦多 04:00（开奖日 20:00 前冻结下一期）
+  workflow_dispatch:
+    inputs:
+      add:
+        description: '档案没更新时手动录入，平时留空。格式：期号 日期 前区5个 后区2个'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency: dlt-update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt xgboost
+      - name: 整理文件（第一次运行时把平铺上传的文件放回文件夹）
+        run: |
+          mkdir -p results v21_results v22_results
+          [ -f 26146_reference.json ] && mv 26146_reference.json results/
+          for f in v21_*.json; do [ -f "$f" ] && mv "$f" "v21_results/${f#v21_}"; done
+          for f in v22_*.json v22_*.csv; do [ -f "$f" ] && mv "$f" "v22_results/${f#v22_}"; done
+          true
+      - name: 运行模型
+        env:
+          ADD: ${{ github.event.inputs.add }}
+        run: |
+          if [ -n "$ADD" ]; then python DLT_V22.py --add $ADD; else python DLT_V22.py; fi
+          cp v22_results/DLT_V22_Report.html index.html
+          rm -f v22_results/history_backup_*.csv
+      - name: 保存结果
+        run: |
+          git config user.name "dlt-bot"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "自动更新 $(date -u +%F)"
+          git push
