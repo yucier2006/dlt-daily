@@ -435,17 +435,17 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
     allrec=json.loads(flog.read_text())["records"] if flog.exists() else {}
     hist=[];blocks=[]
     for issue in sorted((i for i in allrec if i in res),reverse=True):
-        day,fset,bset=res[issue]; rows=[]
+        dday,fset,bset=res[issue]; rows=[]
         for m in sorted(allrec[issue]["probabilities"],key=lambda m:-skill500.get(m,-99)):
             pf,pb=model_picks(issue,m,allrec[issue]["probabilities"][m])
             hf=None if pf is None else len(fset&set(pf)); hb=None if pb is None else len(bset&set(pb))
-            hist.append({"issue":issue,"date":day,"model":m,"front":" ".join(f"{n:02}" for n in pf) if pf else "",
+            hist.append({"issue":issue,"date":dday,"model":m,"front":" ".join(f"{n:02}" for n in pf) if pf else "",
                          "back":" ".join(f"{n:02}" for n in pb) if pb else "","front_hits":hf,"back_hits":hb})
             hit_txt="—" if hf is None and hb is None else f"{hf if hf is not None else '-'}+{hb if hb is not None else '-'}"
             rows.append(f"<div class='draw'><span class='mname'>{E(LABELS.get(m,m))}</span>{balls(pf,'front',fset)}<span class='sep'></span>{balls(pb,'back',bset)}<span class='hits'>{hit_txt}</span></div>")
         if len(blocks)<20:
             win="".join(f"<b class='ball front'>{n:02}</b>" for n in sorted(fset))+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{n:02}</b>" for n in sorted(bset))
-            blocks.append(f"<details{' open' if not blocks else ''}><summary><b>{E(issue)}</b> · {E(day)}</summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div>{''.join(rows)}</details>")
+            blocks.append(f"<details{' open' if not blocks else ''}><summary><b>{E(issue)}</b> · {E(dday)}</summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div>{''.join(rows)}</details>")
     hdf=pd.DataFrame(hist,columns=["issue","date","model","front","back","front_hits","back_hits"])
     hdf[["front_hits","back_hits"]]=hdf[["front_hits","back_hits"]].astype("Int64")
     atomic_csv(hdf,OUT/"model_picks.csv")
@@ -464,8 +464,8 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
 <p class="note">{E(status)}</p>
-<section><h2>第 {E(target)} 期 5注参考号码</h2>{five_html}</section>
-<section><h2>第 {E(target)} 期参考记录</h2><p>预计开奖日：{E(day)}（以官方为准）。{E(note)}</p>{picks}<p class="muted">等概率随机记录，仅供研究及娱乐；不代表模型预测能力或高中奖概率。单注理论一等奖概率 1/21,425,712。</p></section>
+<section><h2>第 {E(target)} 期 模型5注参考号码</h2><p class='muted'>预计开奖日：{E(day)}（以官方为准）</p>{five_html}</section>
+<section><h2>第 {E(target)} 期 随机对照号码（6组机选）</h2><p>预计开奖日：{E(day)}（以官方为准）。{E(note)}</p>{picks}<p class="muted">这6组是电脑随机抽的，相当于机选，作为“对照组”：长期比较模型5注与机选的命中，就能看出模型有没有用。单注一等奖概率 1/21,425,712。</p></section>
 <section><h2>第 {E(target)} 期 各模型号码</h2>{model_html}</section>
 <section><h2>历史对照：每期各模型号码与开奖</h2>{history_html}</section>
 <section><h2>最近20期开奖号码</h2>{recent_html}</section>
