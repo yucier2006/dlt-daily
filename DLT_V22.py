@@ -489,12 +489,6 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
 <p class="muted" id="busuanzi_container_site_uv" style="display:none">访问统计：累计访客 <b id="busuanzi_value_site_uv"></b> 人（与股票日报合计）· 本页累计打开 <b id="busuanzi_value_page_pv"></b> 次</p>
 <script async src="https://busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>
-<div class="ask"><b class="askt">有问题？问 AI</b>
-<p>点下面的按钮，把本页资料复制下来，打开 <b>DeepSeek、豆包、Kimi</b> 等任何 AI，粘贴后再写你的问题。国内也能用，不用注册新账号。</p>
-<button type="button" id="copyai">复制本页资料，去问 AI</button> <span id="copymsg" class="muted" role="status"></span>
-<textarea id="aibox" hidden readonly rows="6" aria-label="本页资料"></textarea>
-<p class="muted">在加拿大也可以直接 <a href="https://claude.ai/artifact/MzaJLC1f7k4vqPJ6RQpezB">问 Claude</a>（需要登录 Claude 账号）。</p>
-</div>
 <details class="guide" open><summary><b>怎么看这个网页</b>（点这里可收起）</summary>
 <ol>
 <li><b>模型5注参考号码</b>：下一期开奖前自动生成并锁定，开奖后不会改。想买的话看这一栏。</li>
@@ -541,8 +535,6 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <section><h2>冻结概率的前瞻验证</h2><p>{E(forecast_note)}</p>{forecast_html}<p class="muted">冻结47球边际概率用于下期Brier评分。不能据此声称完整组合中奖概率提高；未来不改写历史预测。</p></section>
 <section><h2>前瞻命中核对</h2>{score_html}<p class="muted">仅记录前后区命中个数，不计算奖金，也不表示有实际投注。旧参考保持原样。</p></section>
 <section><h2>随机性统计检验</h2>{s}<p class="muted">历史分布偏离不证明未来可预测。第三方档案需逐期官方核实；自动更新需两个公开档案一致；手动录入的期号会单独标记，档案收录后自动核对。数据源：公开历史CSV（ashin005）及JSON（gudaoxuri）。</p></section>
-<script type="application/json" id="aictx">{ai_text}</script>
-<script>{AI_JS}</script>
 </main></body></html>"""
     atomic_text(OUT/"DLT_V22_Report.html",description)
 
