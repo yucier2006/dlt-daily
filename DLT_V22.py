@@ -418,6 +418,19 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             sk=f"{skill500[m]:+.3f}%" if m in skill500 else "—"
             model_html+=f"<div class='draw'><span class='mname'>{E(LABELS.get(m,m))}<br><span class='muted'>回测 {sk}</span></span>{balls(pf,'front')}<span class='sep'></span>{balls(pb,'back')}</div>"
         model_html+=f"<p class='muted'>冻结时间：{E(frozen['created_at'][:16].replace('T',' '))}（北京）。每个模型取概率最高的5+2个号码；概率相同时随机取。“回测”是最近500期相对随机的表现，全部为负或接近0，即没有模型胜过随机。这些号码与任意号码的中奖概率完全相同。</p>"
+    five_html="<p class='muted'>本期号码尚未冻结（需先收录上一期开奖），收录后自动出现。</p>"
+    if frozen:
+        tickets=[];seen=set()
+        for m in sorted(frozen["probabilities"],key=lambda m:-skill500.get(m,-99)):
+            if m in ("Uniform","Ensemble"):continue
+            pf,pb=model_picks(target,m,frozen["probabilities"][m])
+            if pf is None or pb is None or (tuple(pf),tuple(pb)) in seen:continue
+            seen.add((tuple(pf),tuple(pb)));tickets.append((LABELS.get(m,m),pf,pb))
+            if len(tickets)==5:break
+        five_html="".join(f"<div class='draw'><span class='mname'><b>第{i}注</b><br><span class='muted'>{E(src)}</span></span>{balls(pf,'front')}<span class='sep'></span>{balls(pb,'back')}</div>" for i,(src,pf,pb) in enumerate(tickets,1))
+        five_html+="<p class='muted'>取回测最近500期表现最好的5个模型，各出1注；开奖后在“历史对照”里自动对奖。这些模型回测都没有胜过随机，每注中奖概率与任意号码相同（一等奖 1/21,425,712）。仅供娱乐，请量力而行。</p>"
+    recent=d.iloc[::-1].head(20)
+    recent_html="".join(f"<div class='draw'><span class='mname'><b>{E(x.issue)}</b><br><span class='muted'>{E(x.date)}</span></span>"+"".join(f"<b class='ball front'>{int(getattr(x,c)):02}</b>" for c in COLS[2:7])+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{int(getattr(x,c)):02}</b>" for c in COLS[7:])+"</div>" for x in recent.itertuples())
     res={r[0]:(r[1],set(r[2:7]),set(r[7:])) for r in d[COLS].itertuples(index=False,name=None)}
     allrec=json.loads(flog.read_text())["records"] if flog.exists() else {}
     hist=[];blocks=[]
@@ -451,9 +464,11 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
 <p class="note">{E(status)}</p>
+<section><h2>第 {E(target)} 期 5注参考号码</h2>{five_html}</section>
 <section><h2>第 {E(target)} 期参考记录</h2><p>预计开奖日：{E(day)}（以官方为准）。{E(note)}</p>{picks}<p class="muted">等概率随机记录，仅供研究及娱乐；不代表模型预测能力或高中奖概率。单注理论一等奖概率 1/21,425,712。</p></section>
 <section><h2>第 {E(target)} 期 各模型号码</h2>{model_html}</section>
 <section><h2>历史对照：每期各模型号码与开奖</h2>{history_html}</section>
+<section><h2>最近20期开奖号码</h2>{recent_html}</section>
 <section><h2>样本外回测</h2><p>训练 {meta['train_n']} 期（前300期暖机）；验证期 {E(meta['validation_start'])}–{E(meta['validation_end'])}；独立留出 {E(meta['holdout_start'])}–{E(meta['holdout_end'])}（500期）。100/300期为重叠子集；与V1.1已经检查过的500期大量重叠，不构成新的独立前瞻验证。Brier 改善为正表示概率误差低于均匀基准，不等于中奖概率改善。</p>{models}<p class="muted">模型间命中p值作Holm校正。概率相同的号码按随机顺序取，等概率基准因此等同随机选号。理论平均命中 {25/35+4/12:.4f}。</p><p class="note">仅比较历史留出结果，未确认可重复预测优势。{E(optional)}</p></section>
 <section><h2>验证集收缩集成权重</h2><p>单独验证窗口决定权重，至少80%保留均匀基准，其余最多20%分给验证期改善的模型。绝不使用最后500期拟合权重。</p>{weight_table}</section>
 <section><h2>冻结概率的前瞻验证</h2><p>{E(forecast_note)}</p>{forecast_html}<p class="muted">冻结47球边际概率用于下期Brier评分。不能据此声称完整组合中奖概率提高；未来不改写历史预测。</p></section>
