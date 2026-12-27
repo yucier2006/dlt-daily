@@ -9,27 +9,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - run: pip install -r requirements.txt
       - name: 测试
         run: |
           python3 - <<'PY' > source_test.txt 2>&1
-          import urllib.request, json, time
-          H={"User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
-             "Accept":"application/json, text/plain, */*","Referer":"https://www.lottery.gov.cn/","Origin":"https://www.lottery.gov.cn"}
-          import re
-          def get(u):
-              with urllib.request.urlopen(urllib.request.Request(u,headers=H),timeout=20) as r: return r.status,r.read().decode("utf-8","replace")
-          for u in ["https://sports.163.com/caipiao/lottery/dlt/26148","https://sports.163.com/caipiao/lottery/dlt/26147","https://sports.163.com/caipiao/lottery/dlt/26149","https://sports.163.com/caipiao/lottery/dlt/","https://www.ydniu.com/open/dlt.aspx"]:
+          import DLT_V22 as V
+          for n,fn in (("ashin",V.src_ashin),("gudaoxuri",V.src_gudaoxuri),("ydniu",V.src_ydniu)):
               try:
-                  st,h=get(u); print("URL",u,"STATUS",st,"LEN",len(h))
-                  for kw in ["开奖号码","出球顺序","26148","26147","开奖日期"]:
-                      for m in list(re.finditer(kw,h))[:3]:
-                          print("  [",kw,"]",re.sub(r"\s+"," ",h[max(0,m.start()-300):m.start()+300]))
-              except Exception as e: print("URL",u,"ERROR",type(e).__name__,str(e)[:200])
-              print("=====")
+                  r=fn(); ks=sorted(r)[-4:]; print(n,len(r),[(k,r[k]) for k in ks], "invalid:",[k for k in r if not V.valid_row(r[k])][:5])
+              except Exception as e: print(n,"ERR",type(e).__name__,e)
+          r=V.src_163(["26147","26148"]); print("163",r)
+          src,errs=V.sources("26147"); print("sources",{k:len(v) for k,v in src.items()},"errs",errs)
+          print("refresh-like check for 26148:",{k:v.get("26148") for k,v in src.items()})
           PY
           cat source_test.txt
       - name: 保存
         run: |
           git config user.name "dlt-bot"; git config user.email "github-actions[bot]@users.noreply.github.com"
           git pull -q --rebase origin main || true
-          git add source_test.txt && git commit -q -m "数据来源测试结果2（临时）" && git push -q
+          git add source_test.txt && git commit -q -m "数据来源测试结果3（临时）" && git push -q

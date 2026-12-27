@@ -6,7 +6,7 @@ Uses dlt_model.py (V1.2) and dlt_history.csv in the same folder as the single da
 Optional models (XGBoost, LSTM) run when installed; --basic skips them.
 """
 from __future__ import annotations
-import argparse, zlib, datetime as dt, html, io, json, math, os, secrets, tempfile, urllib.request, warnings, hashlib, importlib.metadata
+import argparse, re, zlib, datetime as dt, html, io, json, math, os, secrets, tempfile, urllib.request, warnings, hashlib, importlib.metadata
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
@@ -113,34 +113,94 @@ def get_bytes(url):
     with urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"DLTResearch/2.0"}),timeout=12) as f:
         return f.read()
 
-def sources():
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        a,b=list(pool.map(get_bytes,[PRIMARY,CHECK]))
-    t=pd.read_csv(io.BytesIO(a),dtype={"期号":str})
-    if not t["期号"].is_unique: raise ValueError("主档期号重复")
-    p={str(r["期号"]):(str(r["开奖日期"]),*[int(r[f"前区{i}"]) for i in range(1,6)],*[int(r[f"后区{i}"]) for i in range(1,3)]) for _,r in t.iterrows()}
-    rr=json.loads(b)
+UA={"User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"}
+SRC_NAMES={"ashin":"开源档案A","gudaoxuri":"开源档案B","163":"网易彩票","ydniu":"一定牛"}
+
+def get_text(url):
+    with urllib.request.urlopen(urllib.request.Request(url,headers=UA),timeout=20) as f:
+        return f.read().decode("utf-8","replace")
+
+def valid_row(v):
+    f,b=v[1:6],v[6:]
+    return (len(set(f))==5 and all(1<=x<=35 for x in f) and list(f)==sorted(f)
+            and len(set(b))==2 and all(1<=x<=12 for x in b) and list(b)==sorted(b)
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}",v[0]) is not None)
+
+def src_ashin():
+    t=pd.read_csv(io.BytesIO(get_bytes(PRIMARY)),dtype={"期号":str})
+    if not t["期号"].is_unique: raise ValueError("期号重复")
+    return {str(r["期号"]):(str(r["开奖日期"]),*[int(r[f"前区{i}"]) for i in range(1,6)],*[int(r[f"后区{i}"]) for i in range(1,3)]) for _,r in t.iterrows()}
+
+def src_gudaoxuri():
+    rr=json.loads(get_bytes(CHECK))
     s={str(r["issueNumber"]):(str(r["drawDate"]),*sorted(map(int,r["frontBalls"])),*sorted(map(int,r["backBalls"]))) for r in rr}
-    if len(s)!=len(rr): raise ValueError("对照档期号重复")
-    return p,s
+    if len(s)!=len(rr): raise ValueError("期号重复")
+    return s
+
+def src_ydniu():
+    # Results table on ydniu's DLT page: issue, date, 5 front + 2 back balls.
+    h=get_text("https://www.ydniu.com/open/dlt.aspx"); out={}
+    for i,day,body in re.findall(r'<td>\s*(\d{5})期\s*</td>\s*<td>\s*(\d{4}-\d{2}-\d{2})日[^<]*</td>\s*<td>\s*<p class="number dlt-number">(.*?)</p>',h,re.S):
+        n=[int(x) for x in re.findall(r'<span[^>]*>\s*(\d{1,2})\s*</span>',body)]
+        if len(n)==7: out[i]=(day,*sorted(n[:5]),*sorted(n[5:]))
+    return out
+
+def parse_163(h):
+    t=re.search(r"超级大乐透第(\d{5})期开奖",h); day=re.search(r"开奖日期[:：]\s*(\d{4}-\d{2}-\d{2})",h)
+    k=h.find('开奖号码</div>')
+    if not (t and day and k>0): return None
+    seg=h[max(0,k-3000):k]
+    f=[int(x) for x in re.findall(r'lottery-ball bg-blue-1">(\d{1,2})<',seg)][-5:]
+    b=[int(x) for x in re.findall(r'lottery-ball bg-yellow">(\d{1,2})<',seg)][-2:]
+    if len(f)!=5 or len(b)!=2: return None
+    return t.group(1),(day.group(1),*sorted(f),*sorted(b))
+
+def src_163(issues):
+    out={}
+    for u in ["https://sports.163.com/caipiao/lottery/dlt/"]+[f"https://sports.163.com/caipiao/lottery/dlt/{i}" for i in issues]:
+        try: r=parse_163(get_text(u))
+        except Exception: r=None
+        if r: out[r[0]]=r[1]
+    return out
+
+def sources(last):
+    # Four independent sources; any that fails or parses nothing is simply left out.
+    got,errs={},[]
+    for name,fn in (("ashin",src_ashin),("gudaoxuri",src_gudaoxuri),("ydniu",src_ydniu)):
+        try:
+            v={i:x for i,x in fn().items() if valid_row(x)}
+            if v: got[name]=v
+            else: errs.append(name)
+        except Exception as e: errs.append(name)
+    wanted=sorted({i for s in got.values() for i in s if i>last})[:6]
+    try:
+        v={i:x for i,x in src_163(wanted).items() if valid_row(x)}
+        if v: got["163"]=v
+        else: errs.append("163")
+    except Exception: errs.append("163")
+    if not got: raise ValueError("所有数据来源都连不上")
+    return got,errs
 
 def refresh(offline=False):
     OUT.mkdir(exist_ok=True)
     d=validate(DATA)
     manual=d.issue.iloc[-1] in manual_set()
-    note=f"最后一期 {d.issue.iloc[-1]} 为手动录入，档案尚未核对。"
+    note=f"最后一期 {d.issue.iloc[-1]} 为手动录入，尚无第二个来源核对。"
     if offline:return d,(note if manual else "离线模式：未核实是否有新开奖；保留已有数据。"),manual
     try:
-        a,b=sources()
-        local={r[0]:tuple(r[1:]) for r in d[COLS].itertuples(index=False,name=None)}
-        bad=[i for i,v in local.items() if (i in a and a[i]!=v) or (i in b and b[i]!=v)]
-        if bad: raise ValueError("已有期号与档案不一致："+", ".join(bad[:10]))
         last=d.issue.iloc[-1]
-        fresh=sorted({i for i in set(a)|set(b) if i>last})
-        if any(i not in a or i not in b or a[i]!=b[i] for i in fresh):
-            raise ValueError("最新记录未同时获得两个档案一致支持，暂不追加。")
+        src,errs=sources(last)
+        local={r[0]:tuple(r[1:]) for r in d[COLS].itertuples(index=False,name=None)}
+        bad=[f"{i}（{SRC_NAMES[n]}）" for i,v in local.items() for n,sv in src.items() if i in sv and sv[i]!=v]
+        if bad: raise ValueError("已有期号与来源不一致："+"，".join(bad[:10]))
+        # Add new draws in order; each needs at least two sources that agree and none that disagrees.
+        fresh=[]
+        for i in sorted({i for sv in src.values() for i in sv if i>last}):
+            vals=[sv[i] for sv in src.values() if i in sv]
+            if len(vals)<2 or len(set(vals))!=1: break
+            fresh.append((i,vals[0]))
         if fresh:
-            new=pd.DataFrame([(i,*a[i]) for i in fresh],columns=COLS)
+            new=pd.DataFrame([(i,*v) for i,v in fresh],columns=COLS)
             trial=pd.concat([d,new],ignore_index=True)
             path=OUT/"_update_check.csv"
             try:
@@ -154,10 +214,13 @@ def refresh(offline=False):
             finally:path.unlink(missing_ok=True)
         last=d.issue.iloc[-1]
         value=tuple(d.iloc[-1][COLS[1:]])
-        if a.get(last)!=value or b.get(last)!=value:
-            if last in manual_set() and last not in a and last not in b: return d,note,True
-            return d,"两个档案尚未同时确认本地最后一期；保留原数据库。",False
-        return d,f"双源核对通过；新增 {len(fresh)} 期；最新已确认 {last}。",True
+        agree=[SRC_NAMES[n] for n,sv in src.items() if sv.get(last)==value]
+        down=("；暂时连不上："+"、".join(SRC_NAMES[n] for n in errs)) if errs else ""
+        if len(agree)>=2:
+            return d,f"核对通过（{'、'.join(agree)}一致）；新增 {len(fresh)} 期；最新 {last}{down}。",True
+        if last in manual_set():
+            return d,(f"最后一期 {last} 为手动录入，已有 {agree[0]} 核对一致{down}。" if agree else note+down),True
+        return d,f"最新一期 {last} 只有 {len(agree)} 个来源确认，暂不生成新记录{down}。",False
     except Exception as e:
         if manual and "不一致" not in str(e): return d,f"联网核对未完成（{type(e).__name__}）。"+note,True
         return d,f"联网更新未完成：{type(e).__name__}: {e}。继续使用本地旧数据，不生成新期参考。",False
@@ -502,7 +565,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <section><h2>验证集收缩集成权重</h2><p>单独验证窗口决定权重，至少80%保留均匀基准，其余最多20%分给验证期改善的模型。绝不使用最后500期拟合权重。</p>{weight_table}</section>
 <section><h2>冻结概率的前瞻验证</h2><p>{E(forecast_note)}</p>{forecast_html}<p class="muted">冻结47球边际概率用于下期Brier评分。不能据此声称完整组合中奖概率提高；未来不改写历史预测。</p></section>
 <section><h2>前瞻命中核对</h2>{score_html}<p class="muted">仅记录前后区命中个数，不计算奖金，也不表示有实际投注。旧参考保持原样。</p></section>
-<section><h2>随机性统计检验</h2>{s}<p class="muted">历史分布偏离不证明未来可预测。第三方档案需逐期官方核实；自动更新需两个公开档案一致；手动录入的期号会单独标记，档案收录后自动核对。数据源：公开历史CSV（ashin005）及JSON（gudaoxuri）。</p></section>
+<section><h2>随机性统计检验</h2>{s}<p class="muted">历史分布偏离不证明未来可预测。第三方档案需逐期官方核实；自动更新需至少两个来源（网易彩票、一定牛、两个开源档案）号码一致；手动录入的期号会单独标记，之后自动核对。数据来源：网易彩票、一定牛、开源档案（ashin005、gudaoxuri）。</p></section>
 </main></body></html>"""
     atomic_text(OUT/"DLT_V22_Report.html",description)
 
