@@ -498,7 +498,14 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
     res={r[0]:(r[1],set(r[2:7]),set(r[7:])) for r in d[COLS].itertuples(index=False,name=None)}
     allrec=json.loads(flog.read_text())["records"] if flog.exists() else {}
     hist=[];blocks=[]
-    for issue in sorted((i for i in allrec if i in res),reverse=True):
+    first=min(allrec) if allrec else None
+    for issue in sorted((i for i in res if first and i>=first),reverse=True):
+        if issue not in allrec:
+            if len(blocks)<20:
+                dday,fset,bset=res[issue]
+                win="".join(f"<b class='ball front'>{n:02}</b>" for n in sorted(fset))+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{n:02}</b>" for n in sorted(bset))
+                blocks.append(f"<details><summary><b>{E(issue)}</b> · {E(dday)} <span class='muted'>（开奖前未冻结，无对奖记录）</span></summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div><p class='muted'>这一期开奖前没有运行程序，没有锁定号码；开奖后不补做，以保证对奖记录可信。</p></details>")
+            continue
         dday,fset,bset=res[issue]; rows=[]
         for m in sorted(allrec[issue]["probabilities"],key=lambda m:-skill500.get(m,-99)):
             pf,pb=model_picks(issue,m,allrec[issue]["probabilities"][m])
@@ -517,7 +524,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         full=hdf.dropna(subset=["front_hits","back_hits"])
         g=full.assign(t=full.front_hits+full.back_hits).groupby("model").t.agg(["size","mean"]).sort_values("mean",ascending=False)
         summary=tab(["模型","已对奖期数","平均命中","随机理论值"],[[LABELS.get(i,i),int(r["size"]),f"{r['mean']:.2f}",f"{25/35+4/12:.2f}"] for i,r in g.iterrows()])
-        history_html=summary+"<p class='muted'>只统计前后区都有号码的模型。期数少时高低全凭运气。</p>"+"".join(blocks)+"<p class='muted'>红框为命中号码；右侧为命中个数（前区+后区）。网页显示最近20期，全部记录见 v22_results/model_picks.csv。</p>"
+        history_html=summary+"<p class='muted'>只统计前后区都有号码的模型。期数少时高低全凭运气。</p>"+"".join(blocks)+"<p class='muted'>黄框为命中号码；右侧为命中个数（前区+后区）。网页显示最近20期，全部记录见 v22_results/model_picks.csv。</p>"
     else: history_html="<p class='muted'>暂无已开奖的冻结记录。</p>"
     latest=d.iloc[-1];actual=" ".join(f"{int(latest[c]):02}" for c in COLS[2:7])+" + "+" ".join(f"{int(latest[c]):02}" for c in COLS[7:])
     optional="；".join(meta["optional_notes"]) if meta["optional_notes"] else "未运行 XGBoost / LSTM（--basic）。"
