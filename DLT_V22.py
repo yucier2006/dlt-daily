@@ -380,6 +380,11 @@ def freeze_forecast(d,verified,offline,target,day,meta,weights,forward):
     atomic_csv(score,OUT/"forecast_scores.csv")
     return note,score
 
+AI_JS="""{const b=document.getElementById('copyai'),m=document.getElementById('copymsg'),box=document.getElementById('aibox');
+b.addEventListener('click',async()=>{const t=JSON.parse(document.getElementById('aictx').textContent);
+try{await navigator.clipboard.writeText(t);m.textContent='已复制！打开 AI，长按输入框粘贴，再写上你的问题。';box.hidden=true}
+catch(e){box.hidden=false;box.value=t;box.focus();box.select();m.textContent='自动复制没成功：请在下面的框里全选，再复制。'}});}"""
+
 def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores):
     E=lambda x:html.escape(str(x))
     def tab(headers,rows):
@@ -418,6 +423,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             sk=f"{skill500[m]:+.3f}%" if m in skill500 else "—"
             model_html+=f"<div class='draw'><span class='mname'>{E(LABELS.get(m,m))}<br><span class='muted'>回测 {sk}</span></span>{balls(pf,'front')}<span class='sep'></span>{balls(pb,'back')}</div>"
         model_html+=f"<p class='muted'>冻结时间：{E(frozen['created_at'][:16].replace('T',' '))}（北京）。每个模型取概率最高的5+2个号码；概率相同时随机取。“回测”是最近500期相对随机的表现，全部为负或接近0，即没有模型胜过随机。这些号码与任意号码的中奖概率完全相同。</p>"
+    tickets=[]
     five_html="<p class='muted'>本期号码尚未冻结（需先收录上一期开奖），收录后自动出现。</p>"
     if frozen:
         tickets=[];seen=set()
@@ -455,17 +461,40 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         summary=tab(["模型","已对奖期数","平均命中","随机理论值"],[[LABELS.get(i,i),int(r["size"]),f"{r['mean']:.2f}",f"{25/35+4/12:.2f}"] for i,r in g.iterrows()])
         history_html=summary+"<p class='muted'>只统计前后区都有号码的模型。期数少时高低全凭运气。</p>"+"".join(blocks)+"<p class='muted'>红框为命中号码；右侧为命中个数（前区+后区）。网页显示最近20期，全部记录见 v22_results/model_picks.csv。</p>"
     else: history_html="<p class='muted'>暂无已开奖的冻结记录。</p>"
+    nn=lambda v:" ".join(f"{n:02}" for n in v)
+    L=[f"以下是“大乐透研究网页”的资料（更新：{dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M')} 北京时间）。请只根据这些资料，用简单的中文回答我的问题，不要编造号码或成绩。",
+       "背景：超级大乐透前区35选5、后区12选2，每注一等奖概率都是1/21,425,712。网页用十几种模型做研究，最近500期回测里没有一个模型胜过随机（等概率基准）。号码只供娱乐，不代表更容易中奖。",
+       f"\n【第{target}期 模型5注参考号码】预计开奖日 {day}"]
+    L+=[f"第{i}注（{src}）：{nn(pf)} + {nn(pb)}" for i,(src,pf,pb) in enumerate(tickets,1)] or ["尚未生成（需先收录上一期开奖）"]
+    if entry: L+=[f"\n【第{target}期 随机对照号码（6组机选，作对照组）】"]+[f"{i}：{nn(g['front'])} + {nn(g['back'])}" for i,g in enumerate(entry['groups'],1)]
+    L+=["\n【最近20期开奖】"]+[f"{x.issue}（{x.date}）：{nn([int(getattr(x,c)) for c in COLS[2:7]])} + {nn([int(getattr(x,c)) for c in COLS[7:]])}" for x in recent.itertuples()]
+    L+=["\n【各模型最近500期回测】skill为相对随机的改善百分比，负数表示不如随机；命中为平均每期命中个数（随机理论约1.05）"]
+    L+=[f"{LABELS.get(r.model,r.model)}：skill {r.skill_pct:+.3f}%，命中 {r.mean_matches:.3f}" for r in bt[bt.periods==500].sort_values('skill_pct',ascending=False).itertuples()]
+    if blocks:
+        L+=["\n【历史对照：开奖前锁定的号码与实际开奖，命中=前区+后区】"]
+        for issue in sorted(hdf.issue.unique(),reverse=True)[:10]:
+            dd,fs,bs=res[issue]; L.append(f"{issue}（{dd}）开奖：{nn(sorted(fs))} + {nn(sorted(bs))}")
+            for x in hdf[hdf.issue==issue].itertuples():
+                if x.front and x.back: L.append(f"  {LABELS.get(x.model,x.model)}：{x.front} + {x.back}，命中 {x.front_hits}+{x.back_hits}")
+    L+=["\n【模型说明】等概率基准=每个号码机会相同（相当于机选，作标尺）；热号/冷号30期、遗漏=彩民经验法则；贝叶斯频率、马尔可夫=统计方法；逻辑回归、随机森林、梯度提升、XGBoost=机器学习；MLP、LSTM=神经网络；集成=按验证期表现加权组合。",
+        "【网页】https://yucier2006.github.io/dlt-daily/ ，每天自动更新两次。","\n请回答我的问题："]
+    ai_text=json.dumps("\n".join(L),ensure_ascii=False).replace("<","\\u003c")
     latest=d.iloc[-1];actual=" ".join(f"{int(latest[c]):02}" for c in COLS[2:7])+" + "+" ".join(f"{int(latest[c]):02}" for c in COLS[7:])
     optional="；".join(meta["optional_notes"]) if meta["optional_notes"] else "未运行 XGBoost / LSTM（--basic）。"
     description=f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>大乐透 V2.2 研究报告</title>
 <style>
-*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask{{background:#b8f5d0;border-radius:15px;padding:14px 18px;margin:16px 0}}.ask a{{color:#0b2a19;font-weight:700;font-size:18px;text-decoration:none}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
+*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask{{background:#b8f5d0;border-radius:15px;padding:14px 18px;margin:16px 0}}.ask a{{color:#0b2a19;font-weight:700}}.askt{{font-size:19px;color:#0b2a19}}.ask p{{color:#0b2a19}}#copyai{{background:#0b2a19;color:#fff;border:0;border-radius:12px;padding:12px 18px;font-size:16px;font-weight:700;min-height:44px;cursor:pointer}}#copymsg{{color:#0b2a19;font-weight:700}}#aibox{{width:100%;margin-top:10px;font-size:14px;border-radius:10px;padding:8px}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
 </style></head><body><main>
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
 <p class="muted" id="busuanzi_container_site_uv" style="display:none">访问统计：累计访客 <b id="busuanzi_value_site_uv"></b> 人（与股票日报合计）· 本页累计打开 <b id="busuanzi_value_page_pv"></b> 次</p>
 <script async src="https://busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>
-<p class="ask"><a href="https://claude.ai/artifact/MzaJLC1f7k4vqPJ6RQpezB">有问题？点这里问 Claude →</a><br><span class="muted">需要登录你的 Claude 账号</span></p>
+<div class="ask"><b class="askt">有问题？问 AI</b>
+<p>点下面的按钮，把本页资料复制下来，打开 <b>DeepSeek、豆包、Kimi</b> 等任何 AI，粘贴后再写你的问题。国内也能用，不用注册新账号。</p>
+<button type="button" id="copyai">复制本页资料，去问 AI</button> <span id="copymsg" class="muted" role="status"></span>
+<textarea id="aibox" hidden readonly rows="6" aria-label="本页资料"></textarea>
+<p class="muted">在加拿大也可以直接 <a href="https://claude.ai/artifact/MzaJLC1f7k4vqPJ6RQpezB">问 Claude</a>（需要登录 Claude 账号）。</p>
+</div>
 <details class="guide" open><summary><b>怎么看这个网页</b>（点这里可收起）</summary>
 <ol>
 <li><b>模型5注参考号码</b>：下一期开奖前自动生成并锁定，开奖后不会改。想买的话看这一栏。</li>
@@ -479,6 +508,15 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <p><b>怎么判断模型有没有用：</b>看“历史对照”汇总表，累积几百期后，如果模型5注的平均命中明显高于 1.05、也高于机选，才说明有用。头几期谁高谁低都是运气。</p>
 <p><b>开奖了但还没更新：</b>公开档案有时晚一两天收录。可在 GitHub 的 Actions → 更新大乐透 → Run workflow，输入“期号 日期 前区5个 后区2个”手动录入，例如 26150 2026-12-30 1 2 3 4 5 6 7（数字换成官方开奖号码）。</p>
 <p class="muted">中奖请以中国体育彩票官方公告为准。每注一等奖概率都是 1/21,425,712，任何方法都改变不了，请理性购彩。</p>
+</details>
+<details class="guide"><summary><b>常见问题</b>（点开）</summary>
+<p><b>问：5注号码是怎么来的？</b><br>答：取最近500期回测成绩排前5的模型，各自挑概率最高的5+2个号码，在开奖前锁定，开奖后自动对奖。</p>
+<p><b>问：哪个模型最准？</b><br>答：目前没有一个模型胜过随机。回测成绩“最好”的模型，恰恰是最接近“每个号码都一样”的模型。前瞻成绩要累积几百期才看得出来。</p>
+<p><b>问：买这5注中奖机会更大吗？</b><br>答：不会。每注一等奖概率都是 1/21,425,712，和机选一样。只当娱乐，请量力而行。</p>
+<p><b>问：为什么还有6组机选号码？</b><br>答：作为“对照组”。长期比较模型5注和机选的命中，才知道模型到底有没有用。</p>
+<p><b>问：“2+1”是什么意思？</b><br>答：前区中了2个、后区中了1个。随机选号平均每注约中1.05个。</p>
+<p><b>问：开奖后多久更新？</b><br>答：每天自动检查两次。公开档案有时晚一两天收录，所以偶尔要等一下，或者手动录入。</p>
+<p><b>问：模型会越来越准吗？</b><br>答：每期新开奖都会自动加入数据。模型方法计划累积约100期（约2027年8月）再评估一次，中途不改，以保证对奖记录公平可信。</p>
 </details>
 <details class="guide"><summary><b>为什么有这么多模型？</b>（点开）</summary>
 <p>彩票号码有没有规律、规律藏在哪里，事先没人知道。所以我们不押宝在一种方法上，而是让十几种思路不同的方法同时找，再用同样的标准比较：</p>
@@ -503,6 +541,8 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <section><h2>冻结概率的前瞻验证</h2><p>{E(forecast_note)}</p>{forecast_html}<p class="muted">冻结47球边际概率用于下期Brier评分。不能据此声称完整组合中奖概率提高；未来不改写历史预测。</p></section>
 <section><h2>前瞻命中核对</h2>{score_html}<p class="muted">仅记录前后区命中个数，不计算奖金，也不表示有实际投注。旧参考保持原样。</p></section>
 <section><h2>随机性统计检验</h2>{s}<p class="muted">历史分布偏离不证明未来可预测。第三方档案需逐期官方核实；自动更新需两个公开档案一致；手动录入的期号会单独标记，档案收录后自动核对。数据源：公开历史CSV（ashin005）及JSON（gudaoxuri）。</p></section>
+<script type="application/json" id="aictx">{ai_text}</script>
+<script>{AI_JS}</script>
 </main></body></html>"""
     atomic_text(OUT/"DLT_V22_Report.html",description)
 
