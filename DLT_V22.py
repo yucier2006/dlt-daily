@@ -394,16 +394,35 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         forecast_html=tab(["模型","已评分期数","平均Brier","相对等概率改善"],[[LABELS.get(i,i),int(r.n),f"{r.brier:.6f}",f"{r.skill:+.3f}%"] for i,r in summ.iterrows()])
         forecast_html+="<p class='muted'>期数少时这些数字主要是运气，至少累积几百期才有参考意义。逐期明细见 forecast_scores.csv。</p>"
     else: forecast_html="<p class='muted'>尚无冻结概率对应的开奖结果。</p>"
+    model_html="<p class='muted'>本期预测尚未冻结（需先收录上一期开奖）。</p>"
+    flog=OUT/"forecast_log.json"
+    frozen=json.loads(flog.read_text())["records"].get(target) if flog.exists() else None
+    if frozen:
+        rng=np.random.default_rng(int(target))
+        def top(p,k):
+            p=np.asarray(p,dtype=float)
+            if np.ptp(p)<1e-9: return None
+            return sorted(int(i)+1 for i in np.lexsort((rng.random(len(p)),-np.round(p,12)))[:k])
+        def balls(v,cls): return "<span class='muted'>无偏好</span>" if v is None else "".join(f"<b class='ball {cls}'>{n:02}</b>" for n in v)
+        skill500=bt[bt.periods==500].set_index("model").skill_pct
+        order=sorted(frozen["probabilities"],key=lambda m:-skill500.get(m,-99))
+        model_html=""
+        for m in order:
+            pr=frozen["probabilities"][m]
+            sk=f"{skill500[m]:+.3f}%" if m in skill500 else "—"
+            model_html+=f"<div class='draw'><span class='mname'>{E(LABELS.get(m,m))}<br><span class='muted'>回测 {sk}</span></span>{balls(top(pr['front'],5),'front')}<span class='sep'></span>{balls(top(pr['back'],2),'back')}</div>"
+        model_html+=f"<p class='muted'>冻结时间：{E(frozen['created_at'][:16].replace('T',' '))}（北京）。每个模型取概率最高的5+2个号码；概率相同时随机取。“回测”是最近500期相对随机的表现，全部为负或接近0，即没有模型胜过随机。这些号码与任意号码的中奖概率完全相同。</p>"
     latest=d.iloc[-1];actual=" ".join(f"{int(latest[c]):02}" for c in COLS[2:7])+" + "+" ".join(f"{int(latest[c]):02}" for c in COLS[7:])
     optional="；".join(meta["optional_notes"]) if meta["optional_notes"] else "未运行 XGBoost / LSTM（--basic）。"
     description=f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>大乐透 V2.2 研究报告</title>
 <style>
-*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
+*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.mname{{width:118px;font-size:13px;line-height:1.3}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
 </style></head><body><main>
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
 <p class="note">{E(status)}</p>
 <section><h2>第 {E(target)} 期参考记录</h2><p>预计开奖日：{E(day)}（以官方为准）。{E(note)}</p>{picks}<p class="muted">等概率随机记录，仅供研究及娱乐；不代表模型预测能力或高中奖概率。单注理论一等奖概率 1/21,425,712。</p></section>
+<section><h2>第 {E(target)} 期 各模型号码</h2>{model_html}</section>
 <section><h2>样本外回测</h2><p>训练 {meta['train_n']} 期（前300期暖机）；验证期 {E(meta['validation_start'])}–{E(meta['validation_end'])}；独立留出 {E(meta['holdout_start'])}–{E(meta['holdout_end'])}（500期）。100/300期为重叠子集；与V1.1已经检查过的500期大量重叠，不构成新的独立前瞻验证。Brier 改善为正表示概率误差低于均匀基准，不等于中奖概率改善。</p>{models}<p class="muted">模型间命中p值作Holm校正。概率相同的号码按随机顺序取，等概率基准因此等同随机选号。理论平均命中 {25/35+4/12:.4f}。</p><p class="note">仅比较历史留出结果，未确认可重复预测优势。{E(optional)}</p></section>
 <section><h2>验证集收缩集成权重</h2><p>单独验证窗口决定权重，至少80%保留均匀基准，其余最多20%分给验证期改善的模型。绝不使用最后500期拟合权重。</p>{weight_table}</section>
 <section><h2>冻结概率的前瞻验证</h2><p>{E(forecast_note)}</p>{forecast_html}<p class="muted">冻结47球边际概率用于下期Brier评分。不能据此声称完整组合中奖概率提高；未来不改写历史预测。</p></section>
