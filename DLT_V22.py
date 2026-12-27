@@ -463,6 +463,8 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 </style></head><body><main>
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
+<p class="muted" id="busuanzi_container_site_uv" style="display:none">访问统计：累计访客 <b id="busuanzi_value_site_uv"></b> 人（与股票日报合计）· 本页累计打开 <b id="busuanzi_value_page_pv"></b> 次</p>
+<script async src="https://busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>
 <p class="ask"><a href="https://claude.ai/artifact/MzaJLC1f7k4vqPJ6RQpezB">有问题？点这里问 Claude →</a><br><span class="muted">需要登录你的 Claude 账号</span></p>
 <details class="guide" open><summary><b>怎么看这个网页</b>（点这里可收起）</summary>
 <ol>
