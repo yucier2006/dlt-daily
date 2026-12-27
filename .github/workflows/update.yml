@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 1 * * *'   # 北京 09:00，多伦多前一天 20:00
     - cron: '0 9 * * *'   # 北京 17:00，多伦多 04:00（开奖日 20:00 前冻结下一期）
+    - cron: '0 14 * * 1,3,6'   # 开奖当晚 北京 22:00，多伦多 09:00
+    - cron: '30 15 * * 1,3,6'  # 开奖当晚 北京 23:30，多伦多 10:30
+  push:
+    branches: [main]
+    paths: ['DLT_V22.py', 'dlt_model.py', '.github/workflows/update.yml']
   workflow_dispatch:
     inputs:
       add:
