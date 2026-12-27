@@ -15,23 +15,21 @@ jobs:
           import urllib.request, json, time
           H={"User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
              "Accept":"application/json, text/plain, */*","Referer":"https://www.lottery.gov.cn/","Origin":"https://www.lottery.gov.cn"}
-          urls=["https://webapi.sporttery.cn/gateway/lottery/getHistoryPageListV1.qry?gameNo=85&provinceId=0&pageSize=5&isVerify=1&pageNo=1",
-                "https://webapi.sporttery.cn/gateway/lottery/getDigitalDrawInfoV1.qry?param=85,0&isVerify=1",
-                "https://sports.163.com/caipiao/lottery/dlt/26148"]
-          for u in urls:
-              for attempt in range(2):
-                  t=time.time()
-                  try:
-                      with urllib.request.urlopen(urllib.request.Request(u,headers=H),timeout=20) as r:
-                          b=r.read(); print("URL",u,"STATUS",r.status,"BYTES",len(b),"SEC",round(time.time()-t,1)); print(b[:1500].decode("utf-8","replace"))
-                      break
-                  except Exception as e:
-                      print("URL",u,"ERROR",type(e).__name__,str(e)[:300],"SEC",round(time.time()-t,1))
-              print("-----")
+          import re
+          def get(u):
+              with urllib.request.urlopen(urllib.request.Request(u,headers=H),timeout=20) as r: return r.status,r.read().decode("utf-8","replace")
+          for u in ["https://sports.163.com/caipiao/lottery/dlt/26148","https://sports.163.com/caipiao/lottery/dlt/26147","https://sports.163.com/caipiao/lottery/dlt/26149","https://sports.163.com/caipiao/lottery/dlt/","https://www.ydniu.com/open/dlt.aspx"]:
+              try:
+                  st,h=get(u); print("URL",u,"STATUS",st,"LEN",len(h))
+                  for kw in ["开奖号码","出球顺序","26148","26147","开奖日期"]:
+                      for m in list(re.finditer(kw,h))[:3]:
+                          print("  [",kw,"]",re.sub(r"\s+"," ",h[max(0,m.start()-300):m.start()+300]))
+              except Exception as e: print("URL",u,"ERROR",type(e).__name__,str(e)[:200])
+              print("=====")
           PY
           cat source_test.txt
       - name: 保存
         run: |
           git config user.name "dlt-bot"; git config user.email "github-actions[bot]@users.noreply.github.com"
           git pull -q --rebase origin main || true
-          git add source_test.txt && git commit -q -m "数据来源测试结果（临时）" && git push -q
+          git add source_test.txt && git commit -q -m "数据来源测试结果2（临时）" && git push -q
