@@ -98,6 +98,14 @@ def fair_hit(p,x,k):
     order=np.lexsort((rng.random(p.shape),-np.round(p,12)),axis=-1)[:,:k]
     return np.take_along_axis(x,order,axis=1).sum(axis=1)
 
+# 2026 rules as listed on NetEase's DLT result pages; amounts vary (pool bonus), so only the tier is shown.
+PRIZES=[("一等奖",{(5,2)}),("二等奖",{(5,1)}),("三等奖",{(5,0)}),("四等奖",{(4,2)}),("五等奖",{(4,1)}),
+        ("六等奖",{(3,2)}),("七等奖",{(4,0)}),("八等奖",{(3,1),(2,2)}),("九等奖",{(3,0),(2,1),(1,2),(0,2)})]
+def prize(f,b):
+    for name,cond in PRIZES:
+        if (f,b) in cond: return name
+    return None
+
 def model_picks(issue,model,probs):
     # Top 5+2 by frozen probability; ties broken by a fixed per-issue/model/zone seed, so the
     # numbers shown before a draw are exactly the ones scored after it. None = no preference.
@@ -481,6 +489,8 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             sk=f"{skill500[m]:+.3f}%" if m in skill500 else "—"
             model_html+=f"<div class='draw'><span class='mname'>{E(LABELS.get(m,m))}<br><span class='muted'>回测 {sk}</span></span>{balls(pf,'front')}<span class='sep'></span>{balls(pb,'back')}</div>"
         model_html+=f"<p class='muted'>冻结时间：{E(frozen['created_at'][:16].replace('T',' '))}（北京）。每个模型取概率最高的5+2个号码；概率相同时随机取。“回测”是最近500期相对随机的表现，全部为负或接近0，即没有模型胜过随机。这些号码与任意号码的中奖概率完全相同。</p>"
+    FIVE=OUT/"five_log.json"
+    five_log=json.loads(FIVE.read_text()) if FIVE.exists() else {}
     tickets=[]
     five_html="<p class='muted'>本期号码尚未冻结（需先收录上一期开奖），收录后自动出现。</p>"
     if frozen:
@@ -489,9 +499,11 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             if m in ("Uniform","Ensemble"):continue
             pf,pb=model_picks(target,m,frozen["probabilities"][m])
             if pf is None or pb is None or (tuple(pf),tuple(pb)) in seen:continue
-            seen.add((tuple(pf),tuple(pb)));tickets.append((LABELS.get(m,m),pf,pb))
+            seen.add((tuple(pf),tuple(pb)));tickets.append((LABELS.get(m,m),pf,pb,m))
             if len(tickets)==5:break
-        five_html="".join(f"<div class='draw'><span class='mname'><b>第{i}注</b><br><span class='muted'>{E(src)}</span></span>{balls(pf,'front')}<span class='sep'></span>{balls(pb,'back')}</div>" for i,(src,pf,pb) in enumerate(tickets,1))
+        five_html="".join(f"<div class='draw'><span class='mname'><b>第{i}注</b><br><span class='muted'>{E(src)}</span></span>{balls(pf,'front')}<span class='sep'></span>{balls(pb,'back')}</div>" for i,(src,pf,pb,_) in enumerate(tickets,1))
+        if target not in five_log and tickets:
+            five_log[target]=[m for *_,m in tickets]; atomic_text(FIVE,json.dumps(five_log,ensure_ascii=False,indent=2))
         five_html+="<p class='muted'>取回测最近500期表现最好的5个模型，各出1注；开奖后在“历史对照”里自动对奖。这些模型回测都没有胜过随机，每注中奖概率与任意号码相同（一等奖 1/21,425,712）。仅供娱乐，请量力而行。</p>"
     recent=d.iloc[::-1].head(20)
     recent_html="".join(f"<div class='draw'><span class='mname'><b>{E(x.issue)}</b><br><span class='muted'>{E(x.date)}</span></span>"+"".join(f"<b class='ball front'>{int(getattr(x,c)):02}</b>" for c in COLS[2:7])+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{int(getattr(x,c)):02}</b>" for c in COLS[7:])+"</div>" for x in recent.itertuples())
@@ -513,7 +525,10 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             hist.append({"issue":issue,"date":dday,"model":m,"front":" ".join(f"{n:02}" for n in pf) if pf else "",
                          "back":" ".join(f"{n:02}" for n in pb) if pb else "","front_hits":hf,"back_hits":hb})
             hit_txt="—" if hf is None and hb is None else f"{hf if hf is not None else '-'}+{hb if hb is not None else '-'}"
-            rows.append(f"<div class='draw'><span class='mname'>{E(LABELS.get(m,m))}</span>{balls(pf,'front',fset)}<span class='sep'></span>{balls(pb,'back',bset)}<span class='hits'>{hit_txt}</span></div>")
+            pz=prize(hf,hb) if hf is not None and hb is not None else None
+            tag=" <b class='win'>中"+pz+"</b>" if pz else ""
+            five_mark=" <span class='muted'>（5注之一）</span>" if m in five_log.get(issue,[]) else ""
+            rows.append(f"<div class='draw'><span class='mname'>{E(LABELS.get(m,m))}{five_mark}</span>{balls(pf,'front',fset)}<span class='sep'></span>{balls(pb,'back',bset)}<span class='hits'>{hit_txt}</span>{tag}</div>")
         if len(blocks)<20:
             win="".join(f"<b class='ball front'>{n:02}</b>" for n in sorted(fset))+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{n:02}</b>" for n in sorted(bset))
             blocks.append(f"<details{' open' if not blocks else ''}><summary><b>{E(issue)}</b> · {E(dday)}</summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div>{''.join(rows)}</details>")
@@ -526,11 +541,31 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         summary=tab(["模型","已对奖期数","平均命中","随机理论值"],[[LABELS.get(i,i),int(r["size"]),f"{r['mean']:.2f}",f"{25/35+4/12:.2f}"] for i,r in g.iterrows()])
         history_html=summary+"<p class='muted'>只统计前后区都有号码的模型。期数少时高低全凭运气。</p>"+"".join(blocks)+"<p class='muted'>黄框为命中号码；右侧为命中个数（前区+后区）。网页显示最近20期，全部记录见 v22_results/model_picks.csv。</p>"
     else: history_html="<p class='muted'>暂无已开奖的冻结记录。</p>"
+    rlog=json.loads((OUT/"reference_log.json").read_text())["records"] if (OUT/"reference_log.json").exists() else {}
+    banner_items=[];checked_issues=[]
+    for issue in sorted((i for i in set(allrec)|set(rlog) if i in res),reverse=True)[:3]:
+        dday,fset,bset=res[issue]; checked_issues.append(issue)
+        for i,m in enumerate(five_log.get(issue,[]),1):
+            if m not in allrec.get(issue,{}).get("probabilities",{}):continue
+            pf,pb=model_picks(issue,m,allrec[issue]["probabilities"][m])
+            if pf is None or pb is None:continue
+            hf,hb=len(fset&set(pf)),len(bset&set(pb)); pz=prize(hf,hb)
+            if pz: banner_items.append((issue,dday,f"模型第{i}注（{LABELS.get(m,m)}）",pf,pb,hf,hb,pz,fset,bset))
+        for i,g in enumerate(rlog.get(issue,{}).get("groups",[]),1):
+            hf,hb=len(fset&set(g["front"])),len(bset&set(g["back"])); pz=prize(hf,hb)
+            if pz: banner_items.append((issue,dday,f"机选第{i}组",g["front"],g["back"],hf,hb,pz,fset,bset))
+    if banner_items:
+        deadline=lambda dd:(dt.date.fromisoformat(dd)+dt.timedelta(days=60)).isoformat()
+        banner="<section class='winbox'><h2>中奖提醒</h2>"+"".join(f"<div class='draw'><span class='mname'><b>{E(iss)}期</b><br>{E(who)}</span>{balls(pf,'front',fs)}<span class='sep'></span>{balls(pb,'back',bs)}<span class='hits'>{hf}+{hb}</span> <b class='win'>中{pz}</b></div><p class='muted'>开奖日 {E(dd)}；兑奖期限一般为开奖后60天（约到 {deadline(dd)}）。</p>" for iss,dd,who,pf,pb,hf,hb,pz,fs,bs in banner_items)
+        banner+="<p class='muted'>只有真的按这些号码买了彩票才算中奖。奖级按网易彩票公布的2026年规则判断，奖金会随奖池变化，中奖与金额请以中国体育彩票官方公告和彩票店核验为准。</p></section>"
+    elif checked_issues:
+        banner=f"<p class='nowin'>最近 {checked_issues[0]} 期：模型5注与6组机选都没有中奖。</p>"
+    else: banner=""
     latest=d.iloc[-1];actual=" ".join(f"{int(latest[c]):02}" for c in COLS[2:7])+" + "+" ".join(f"{int(latest[c]):02}" for c in COLS[7:])
     optional="；".join(meta["optional_notes"]) if meta["optional_notes"] else "未运行 XGBoost / LSTM（--basic）。"
     description=f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>大乐透 V2.2 研究报告</title>
 <style>
-*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
+*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.winbox{{background:#fff4d6;border:3px solid #e0a100;border-radius:15px;padding:16px 18px;margin:16px 0}}.winbox h2{{color:#9a5b00;font-size:22px}}.win{{background:#d93025;color:#fff;border-radius:8px;padding:2px 8px;margin-left:8px;font-size:14px;white-space:nowrap}}.nowin{{background:#fff;border:1px solid #e1e5ed;border-radius:12px;padding:10px 14px}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
 </style></head><body><main>
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
@@ -562,6 +597,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 </ul>
 <p>每个模型都在过去500期上做过回测，网页里的“回测”数字就是成绩；正数表示比机选好，负数表示不如机选。从下一期起，所有模型的号码都会在开奖前锁定，开奖后自动对奖，记在“历史对照”里。模型5注取的是回测成绩排前5的模型。</p>
 </details>
+{banner}
 <p class="note">{E(status)}</p>
 <section><h2>第 {E(target)} 期 模型5注参考号码</h2><p class='muted'>预计开奖日：{E(day)}（以官方为准）</p>{five_html}</section>
 <section><h2>第 {E(target)} 期 随机对照号码（6组机选）</h2><p>预计开奖日：{E(day)}（以官方为准）。{E(note)}</p>{picks}<p class="muted">这6组是电脑随机抽的，相当于机选，作为“对照组”：长期比较模型5注与机选的命中，就能看出模型有没有用。单注一等奖概率 1/21,425,712。</p></section>
