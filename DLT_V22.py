@@ -717,7 +717,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         rec=OFFICIAL[latest_rule];a=rec["amounts"]
         pool="奖池8亿及以上（三至七等奖已上调）" if all(a.get(k)==v for k,v in FIXED_HIGH.items()) else ("奖池不到8亿" if all(a.get(k)==v for k,v in FIXED_BASE.items()) else "")
         amt="、".join(f"{k} {v:,}元" if isinstance(v,int) else f"{k} 无人中" for k,v in a.items())
-        rule_html=(f"<p class='{'alertline' if alerts else 'okline'}'><b>自动核对：</b>最近一期（第{E(latest_rule)}期）<a href='{E(rec['source'])}'>官方开奖公告</a>的单注奖金：{E(amt)}。{E(pool)}"
+        rule_html=(f"<p class='{'alertline' if alerts else 'okline'}'><b>自动核对：</b>最近一期（第{E(latest_rule)}期）<a href='{E(rec['source'])}'>官方开奖公告</a>的单注奖金：{E(amt)}。{E(pool+'。' if pool else '')}"
                    +("<b>与本站规则不一致，见页面顶部提醒。</b>" if alerts else "奖级与本站规则一致。")+"</p><p class='muted'>每次网页更新都会读取最新的官方开奖公告（江苏体彩网站），如果奖级或固定奖金变了，页面顶部会出现红色提醒；中奖标注里的金额也会按当期官方公告显示。</p>")
     else:
         rule_html="<p class='muted'>暂时读不到官方开奖公告，下表按2026年2月起的规则。网页每次更新都会再试，读到后会自动核对奖级是否变化。</p>"
