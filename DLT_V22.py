@@ -98,12 +98,13 @@ def fair_hit(p,x,k):
     order=np.lexsort((rng.random(p.shape),-np.round(p,12)),axis=-1)[:,:k]
     return np.take_along_axis(x,order,axis=1).sum(axis=1)
 
-# 2026 rules as listed on NetEase's DLT result pages; amounts vary (pool bonus), so only the tier is shown.
-PRIZES=[("一等奖",{(5,2)}),("二等奖",{(5,1)}),("三等奖",{(5,0)}),("四等奖",{(4,2)}),("五等奖",{(4,1)}),
-        ("六等奖",{(3,2)}),("七等奖",{(4,0)}),("八等奖",{(3,1),(2,2)}),("九等奖",{(3,0),(2,1),(1,2),(0,2)})]
+# Rules in force since Feb 2026: seven tiers. Fixed amounts are the base values from the official
+# draw notices (pool under 800M); they rise 20-40% when the pool is over 800M.
+PRIZES=[("一等奖",{(5,2)},"浮动"),("二等奖",{(5,1)},"浮动"),("三等奖",{(5,0),(4,2)},"5000元"),("四等奖",{(4,1)},"300元"),
+        ("五等奖",{(4,0),(3,2)},"150元"),("六等奖",{(3,1),(2,2)},"15元"),("七等奖",{(3,0),(2,1),(1,2),(0,2)},"5元")]
 def prize(f,b):
-    for name,cond in PRIZES:
-        if (f,b) in cond: return name
+    for name,cond,amt in PRIZES:
+        if (f,b) in cond: return f"{name}（{amt}）"
     return None
 
 def model_picks(issue,model,probs):
@@ -557,7 +558,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
     if banner_items:
         deadline=lambda dd:(dt.date.fromisoformat(dd)+dt.timedelta(days=60)).isoformat()
         banner="<section class='winbox'><h2>中奖提醒</h2>"+"".join(f"<div class='draw'><span class='mname'><b>{E(iss)}期</b><br>{E(who)}</span>{balls(pf,'front',fs)}<span class='sep'></span>{balls(pb,'back',bs)}<span class='hits'>{hf}+{hb}</span> <b class='win'>中{pz}</b></div><p class='muted'>开奖日 {E(dd)}；兑奖期限一般为开奖后60天（约到 {deadline(dd)}）。</p>" for iss,dd,who,pf,pb,hf,hb,pz,fs,bs in banner_items)
-        banner+="<p class='muted'>只有真的按这些号码买了彩票才算中奖。奖级按网易彩票公布的2026年规则判断，奖金会随奖池变化，中奖与金额请以中国体育彩票官方公告和彩票店核验为准。</p></section>"
+        banner+="<p class='muted'>只有真的按这些号码买了彩票才算中奖。奖级按2026年2月起的新规则（共七个奖级）判断；括号内是奖池低于8亿时的固定奖金，奖池超过8亿时三至七等奖上调20%–40%。中奖与金额请以中国体育彩票官方公告和彩票店核验为准。</p></section>"
     elif checked_issues:
         banner=f"<p class='nowin'>最近 {checked_issues[0]} 期：模型5注与6组机选都没有中奖。</p>"
     else: banner=""
