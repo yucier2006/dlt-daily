@@ -102,10 +102,80 @@ def fair_hit(p,x,k):
 # draw notices (pool under 800M); they rise 20-40% when the pool is over 800M.
 PRIZES=[("一等奖",{(5,2)},"浮动"),("二等奖",{(5,1)},"浮动"),("三等奖",{(5,0),(4,2)},"5000元"),("四等奖",{(4,1)},"300元"),
         ("五等奖",{(4,0),(3,2)},"150元"),("六等奖",{(3,1),(2,2)},"15元"),("七等奖",{(3,0),(2,1),(1,2),(0,2)},"5元")]
-def prize(f,b):
+OFFICIAL={}   # issue -> official prize notice (filled by check_rules); used to show that draw's real amounts
+FIXED_BASE={"三等奖":5000,"四等奖":300,"五等奖":150,"六等奖":15,"七等奖":5}
+FIXED_HIGH={"三等奖":6666,"四等奖":380,"五等奖":200,"六等奖":18,"七等奖":7}
+def prize(f,b,issue=None):
     for name,cond,amt in PRIZES:
-        if (f,b) in cond: return f"{name}（{amt}）"
+        if (f,b) in cond:
+            real=OFFICIAL.get(issue,{}).get("amounts",{}).get(name)
+            return f"{name}（{real:,}元）" if isinstance(real,int) else f"{name}（{amt}）"
     return None
+
+JS_SITES=["https://www.js-lottery.com","https://api.js-lottery.com"]
+def _rows(text):
+    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>",text,re.I|re.S):
+        cells=[html.unescape(re.sub("<[^>]*>","",c)).strip() for c in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>",tr,re.I|re.S)]
+        if cells:yield cells,tr
+
+def fetch_notice(issue,draw,index):
+    """Official prize table for one draw from Jiangsu Sports Lottery's site (same notices ChatGPT's model reads)."""
+    if not index.get("_tried"):
+        index["_tried"]=True
+        for site in JS_SITES:
+            try:
+                for c,tr in _rows(get_bytes(site+"/wfzq/dlt/data").decode("utf-8","replace")):
+                    link=re.search(r"href=[\"\'](/cms/post-\d+\.html)",tr)
+                    num=next((x for x in c if re.fullmatch(r"\d{5}",x)),None)
+                    if link and num:index[num]=link[1]
+                if len(index)>1:break
+            except Exception as e:print("江苏体彩列表读取失败：",site,e,flush=True)
+    if issue not in index:return None
+    for site in JS_SITES:
+        url=site+index[issue]
+        try:text=get_bytes(url).decode("utf-8","replace")
+        except Exception:continue
+        if f"超级大乐透第{issue}期" not in text:return None
+        tiers=[];amounts={}
+        nums=None
+        for c,_ in _rows(text):
+            if "开奖号码" in c[0] and len(c)>=3:nums=[int(x) for v in c[1:3] for x in v.split() if x.isdigit()]
+            if c[0].endswith("等奖") and c[0] not in amounts:
+                tiers.append(c[0]);v=c[-2].replace(",","").replace(" ","")
+                m=re.fullmatch(r"(\d+)元?",v);amounts[c[0]]=int(m[1]) if m else None
+        if nums and nums!=list(draw):raise ValueError(f"官方公告第{issue}期号码与本站不符")
+        if not tiers:return None
+        return {"issue":issue,"source":url,"tiers":tiers,"amounts":amounts,"checked_at":dt.datetime.now(ZONE).isoformat()}
+    return None
+
+def check_rules(d):
+    """Read official notices for recent draws; flag any change in tiers or fixed amounts."""
+    path=OUT/"official_prizes.json"
+    log=json.loads(path.read_text()) if path.exists() else {}
+    index={};gpt=Path(os.environ.get("CHATGPT_DIR","/nonexistent")).parent/"official"
+    for row in d[COLS].tail(3).itertuples(index=False,name=None):
+        issue,draw=row[0],list(row[2:])
+        if issue in log:continue
+        rec=None
+        try:rec=fetch_notice(issue,draw,index)
+        except Exception as e:print("官方奖金公告读取失败：",issue,e,flush=True)
+        if rec is None and (gpt/f"{issue}.json").exists():
+            g=json.loads((gpt/f"{issue}.json").read_text())
+            if g.get("issue")==issue and g.get("draw")==draw:
+                rec={"issue":issue,"source":g["source"],"tiers":list(g["amounts"]),"amounts":g["amounts"],
+                     "checked_at":dt.datetime.now(ZONE).isoformat(),"via":"ChatGPT 网站转存"}
+        if rec:log[issue]=rec;print(f"已读取第 {issue} 期官方奖金公告",flush=True)
+    if log:atomic_text(path,json.dumps(log,ensure_ascii=False,indent=2))
+    OFFICIAL.clear();OFFICIAL.update(log)
+    names=[n for n,_,_ in PRIZES];alerts=[]
+    latest=max(log) if log else None
+    for issue in sorted(log)[-3:]:
+        rec=log[issue]
+        if rec["tiers"]!=names:alerts.append(f"第{issue}期官方公告的奖级是：{'、'.join(rec['tiers'])}，与本站的7个奖级不同。")
+        a={k:rec["amounts"].get(k) for k in FIXED_BASE}
+        if a!=FIXED_BASE and a!=FIXED_HIGH and all(isinstance(v,int) for v in a.values()):
+            alerts.append(f"第{issue}期官方固定奖金为 "+"、".join(f"{k}{v}元" for k,v in a.items())+"，与本站规则表不同。")
+    return latest,alerts
 
 def model_picks(issue,model,probs):
     # Top 5+2 by frozen probability; ties broken by a fixed per-issue/model/zone seed, so the
@@ -493,8 +563,9 @@ def sync_chatgpt(d):
     if log:atomic_text(path,json.dumps(log,ensure_ascii=False,indent=2))
     return log
 
-def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores,glog=None):
+def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores,glog=None,rules=(None,[])):
     glog=glog or {}
+    latest_rule,alerts=rules
     E=lambda x:html.escape(str(x))
     def tab(headers,rows):
         return "<div class='scroll'><table><thead><tr>"+"".join("<th>"+E(i)+"</th>" for i in headers)+"</tr></thead><tbody>"+"".join("<tr>"+"".join("<td>"+E(x)+"</td>" for x in row)+"</tr>" for row in rows)+"</tbody></table></div>"
@@ -548,12 +619,12 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         if target not in five_log and tickets:
             five_log[target]=[m for *_,m in tickets]; atomic_text(FIVE,json.dumps(five_log,ensure_ascii=False,indent=2))
         five_html+="<p class='muted'>取回测最近500期表现最好的5个模型，各出1注；开奖后在“历史对照”里自动对奖。这些模型回测都没有胜过随机，每注中奖概率与任意号码相同（一等奖 1/21,425,712）。仅供娱乐，请量力而行。</p>"
-    def gpt_lines(groups,fs=(),bs=(),score=False):
+    def gpt_lines(groups,fs=(),bs=(),score=False,issue=None):
         out=""
         for i,g in enumerate(groups,1):
             extra=""
             if score:
-                hf,hb=len(set(fs)&set(g["front"])),len(set(bs)&set(g["back"]));pz=prize(hf,hb)
+                hf,hb=len(set(fs)&set(g["front"])),len(set(bs)&set(g["back"]));pz=prize(hf,hb,issue)
                 extra=f"<span class='hits'>{hf}+{hb}</span>"+(f" <b class='win'>中{pz}</b>" if pz else "")
             out+=f"<div class='draw'><span class='mname'><span class='by gpt'>ChatGPT</span> 第{i}组</span>{balls(g['front'],'front',fs)}<span class='sep'></span>{balls(g['back'],'back',bs)}{extra}</div>"
         return out
@@ -583,7 +654,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             hist.append({"issue":issue,"date":dday,"model":m,"front":" ".join(f"{n:02}" for n in pf) if pf else "",
                          "back":" ".join(f"{n:02}" for n in pb) if pb else "","front_hits":hf,"back_hits":hb})
             hit_txt="—" if hf is None and hb is None else f"{hf if hf is not None else '-'}+{hb if hb is not None else '-'}"
-            pz=prize(hf,hb) if hf is not None and hb is not None else None
+            pz=prize(hf,hb,issue) if hf is not None and hb is not None else None
             tag=" <b class='win'>中"+pz+"</b>" if pz else ""
             five_mark=" <span class='muted'>（5注之一）</span>" if m in five_log.get(issue,[]) else ""
             rows.append(f"<div class='draw'><span class='mname'><span class='by cl'>Claude</span> {E(LABELS.get(m,m))}{five_mark}</span>{balls(pf,'front',fset)}<span class='sep'></span>{balls(pb,'back',bset)}<span class='hits'>{hit_txt}</span>{tag}</div>")
@@ -594,7 +665,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
                 gpt_rows.append({"issue":issue,"date":dday,"group":i,"front":" ".join(f"{n:02}" for n in g["front"]),"back":" ".join(f"{n:02}" for n in g["back"]),
                                  "front_hits":hf,"back_hits":hb,"on_time":gx["on_time"]})
             late="" if gx["on_time"] else f"<p class='muted'>这一期的 ChatGPT 记录是开奖后才收到的（它的记录写明 {E(gx['created_at'][:16].replace('T',' '))} 锁定，校验通过），仅作参考，不计入下面的统计。</p>"
-            gpart="<h3 class='sub'><span class='by gpt'>ChatGPT</span> 模型6组</h3>"+gpt_lines(gx["groups"],fset,bset,True)+late
+            gpart="<h3 class='sub'><span class='by gpt'>ChatGPT</span> 模型6组</h3>"+gpt_lines(gx["groups"],fset,bset,True,issue)+late
         if len(blocks)<20:
             win="".join(f"<b class='ball front'>{n:02}</b>" for n in sorted(fset))+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{n:02}</b>" for n in sorted(bset))
             blocks.append(f"<details{' open' if not blocks else ''}><summary><b>{E(issue)}</b> · {E(dday)}</summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div><h3 class='sub'><span class='by cl'>Claude</span> 各模型号码</h3>{''.join(rows)}{gpart}</details>")
@@ -624,13 +695,13 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             if m not in allrec.get(issue,{}).get("probabilities",{}):continue
             pf,pb=model_picks(issue,m,allrec[issue]["probabilities"][m])
             if pf is None or pb is None:continue
-            hf,hb=len(fset&set(pf)),len(bset&set(pb)); pz=prize(hf,hb)
+            hf,hb=len(fset&set(pf)),len(bset&set(pb)); pz=prize(hf,hb,issue)
             if pz: banner_items.append((issue,dday,f"<span class='by cl'>Claude</span> 第{i}注（{LABELS.get(m,m)}）",pf,pb,hf,hb,pz,fset,bset))
         for i,g in enumerate(glog.get(issue,{}).get("groups",[]),1):
-            hf,hb=len(fset&set(g["front"])),len(bset&set(g["back"])); pz=prize(hf,hb)
+            hf,hb=len(fset&set(g["front"])),len(bset&set(g["back"])); pz=prize(hf,hb,issue)
             if pz: banner_items.append((issue,dday,f"<span class='by gpt'>ChatGPT</span> 第{i}组",g["front"],g["back"],hf,hb,pz,fset,bset))
         for i,g in enumerate(rlog.get(issue,{}).get("groups",[]),1):
-            hf,hb=len(fset&set(g["front"])),len(bset&set(g["back"])); pz=prize(hf,hb)
+            hf,hb=len(fset&set(g["front"])),len(bset&set(g["back"])); pz=prize(hf,hb,issue)
             if pz: banner_items.append((issue,dday,f"机选第{i}组（随机对照）",g["front"],g["back"],hf,hb,pz,fset,bset))
     if banner_items:
         deadline=lambda dd:(dt.date.fromisoformat(dd)+dt.timedelta(days=60)).isoformat()
@@ -639,11 +710,22 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
     elif checked_issues:
         banner=f"<p class='nowin'>最近 {checked_issues[0]} 期：Claude 5注、ChatGPT 6组和6组机选都没有中奖。</p>"
     else: banner=""
+    if alerts:
+        alert_html="<section class='alert'><h2>奖级规则可能有变化</h2>"+"".join(f"<p>{E(a)}</p>" for a in alerts)+"<p>网页上的中奖标注和奖金表可能已经不准，请以官方公告为准。我们会尽快核实并更新规则表。</p></section>"
+    else:alert_html=""
+    if latest_rule:
+        rec=OFFICIAL[latest_rule];a=rec["amounts"]
+        pool="奖池8亿及以上（三至七等奖已上调）" if all(a.get(k)==v for k,v in FIXED_HIGH.items()) else ("奖池不到8亿" if all(a.get(k)==v for k,v in FIXED_BASE.items()) else "")
+        amt="、".join(f"{k} {v:,}元" if isinstance(v,int) else f"{k} 无人中" for k,v in a.items())
+        rule_html=(f"<p class='{'alertline' if alerts else 'okline'}'><b>自动核对：</b>最近一期（第{E(latest_rule)}期）<a href='{E(rec['source'])}'>官方开奖公告</a>的单注奖金：{E(amt)}。{E(pool)}"
+                   +("<b>与本站规则不一致，见页面顶部提醒。</b>" if alerts else "奖级与本站规则一致。")+"</p><p class='muted'>每次网页更新都会读取最新的官方开奖公告（江苏体彩网站），如果奖级或固定奖金变了，页面顶部会出现红色提醒；中奖标注里的金额也会按当期官方公告显示。</p>")
+    else:
+        rule_html="<p class='muted'>暂时读不到官方开奖公告，下表按2026年2月起的规则。网页每次更新都会再试，读到后会自动核对奖级是否变化。</p>"
     latest=d.iloc[-1];actual=" ".join(f"{int(latest[c]):02}" for c in COLS[2:7])+" + "+" ".join(f"{int(latest[c]):02}" for c in COLS[7:])
     optional="；".join(meta["optional_notes"]) if meta["optional_notes"] else "未运行 XGBoost / LSTM（--basic）。"
     description=f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>大乐透 V2.2 研究报告</title>
 <style>
-*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.winbox{{background:#fff4d6;border:3px solid #e0a100;border-radius:15px;padding:16px 18px;margin:16px 0}}.winbox h2{{color:#9a5b00;font-size:22px}}.win{{background:#d93025;color:#fff;border-radius:8px;padding:2px 8px;margin-left:8px;font-size:14px;white-space:nowrap}}.nowin{{background:#fff;border:1px solid #e1e5ed;border-radius:12px;padding:10px 14px}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.by{{display:inline-block;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;color:#fff;line-height:1.6}}.by.cl{{background:#c96442}}.by.gpt{{background:#10a37f}}h3.sub{{font-size:15px;margin:14px 0 2px;color:#334155}}.mname{{width:150px}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.mname{{width:96px;flex-shrink:0}}.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
+*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.winbox{{background:#fff4d6;border:3px solid #e0a100;border-radius:15px;padding:16px 18px;margin:16px 0}}.winbox h2{{color:#9a5b00;font-size:22px}}.win{{background:#d93025;color:#fff;border-radius:8px;padding:2px 8px;margin-left:8px;font-size:14px;white-space:nowrap}}.nowin{{background:#fff;border:1px solid #e1e5ed;border-radius:12px;padding:10px 14px}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.alert{{background:#fde8e8;border:3px solid #d93025;border-radius:15px}}.alert h2{{color:#b3261e}}.okline{{background:#e8f5ee;border-radius:10px;padding:8px 12px}}.alertline{{background:#fde8e8;border-radius:10px;padding:8px 12px}}.by{{display:inline-block;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;color:#fff;line-height:1.6}}.by.cl{{background:#c96442}}.by.gpt{{background:#10a37f}}h3.sub{{font-size:15px;margin:14px 0 2px;color:#334155}}.mname{{width:150px}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.mname{{width:96px;flex-shrink:0}}.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
 </style></head><body><main>
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
@@ -666,7 +748,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <p><b>开奖了但还没更新：</b>一般开奖后一两个小时内会更新；如果超过一天还没更新，说明来源网站出了问题。可在 GitHub 的 Actions → 更新大乐透 → Run workflow，输入“期号 日期 前区5个 后区2个”手动录入，例如 26150 2026-12-30 1 2 3 4 5 6 7（数字换成官方开奖号码）。</p>
 <p class="muted">中奖请以中国体育彩票官方公告为准。每注一等奖概率都是 1/21,425,712，任何方法都改变不了，请理性购彩。</p>
 </details>
-<details class="guide" id="prizes"><summary><b>中奖条件、奖级和奖金</b>（点开查看）</summary><p>“前+后”表示中了几个号码：例如 <b>4+1</b> 就是前区5个号码里中了4个、后区2个号码里中了1个。号码顺序不用对上。</p><div class="scroll"><table><thead><tr><th>奖级</th><th>中奖条件（前区+后区）</th><th>单注奖金<br>奖池不到8亿</th><th>单注奖金<br>奖池8亿及以上</th><th>中奖机会</th></tr></thead><tbody><tr><td><b>一等奖</b></td><td>5+2</td><td>浮动，最高 1000 万元</td><td>浮动</td><td>约 2143 万注中 1 注</td></tr><tr><td><b>二等奖</b></td><td>5+1</td><td>浮动</td><td>浮动</td><td>约 107 万注中 1 注</td></tr><tr><td><b>三等奖</b></td><td>5+0、4+2</td><td>5000 元</td><td>6666 元</td><td>约 11 万注中 1 注</td></tr><tr><td><b>四等奖</b></td><td>4+1</td><td>300 元</td><td>380 元</td><td>约 7142 注中 1 注</td></tr><tr><td><b>五等奖</b></td><td>4+0、3+2</td><td>150 元</td><td>200 元</td><td>约 1930 注中 1 注</td></tr><tr><td><b>六等奖</b></td><td>3+1、2+2</td><td>15 元</td><td>18 元</td><td>约 168 注中 1 注</td></tr><tr><td><b>七等奖</b></td><td>3+0、2+1、1+2、0+2</td><td>5 元</td><td>7 元</td><td>约 17 注中 1 注</td></tr></tbody></table></div><ul><li>每注任意一个奖级都算上，中奖机会约 1/15（6.67%），绝大多数是七等奖。</li><li>一、二等奖是浮动奖金，按当期中奖人数分；追加投注（每注多花1元，共3元）只对一、二等奖加奖，一等奖追加后最高共 1800 万元。三至七等奖是固定奖金。</li><li>兑奖期限：开奖之日起 60 天内，过期作废。</li><li>这是 2026年2月起执行的新规则（共7个奖级）。网上有些网站还在用旧的9个奖级的表，请以中国体育彩票官方公告为准。</li></ul></details>
+<details class="guide" id="prizes"><summary><b>中奖条件、奖级和奖金</b>（点开查看）</summary>{rule_html}<p>“前+后”表示中了几个号码：例如 <b>4+1</b> 就是前区5个号码里中了4个、后区2个号码里中了1个。号码顺序不用对上。</p><div class="scroll"><table><thead><tr><th>奖级</th><th>中奖条件（前区+后区）</th><th>单注奖金<br>奖池不到8亿</th><th>单注奖金<br>奖池8亿及以上</th><th>中奖机会</th></tr></thead><tbody><tr><td><b>一等奖</b></td><td>5+2</td><td>浮动，最高 1000 万元</td><td>浮动</td><td>约 2143 万注中 1 注</td></tr><tr><td><b>二等奖</b></td><td>5+1</td><td>浮动</td><td>浮动</td><td>约 107 万注中 1 注</td></tr><tr><td><b>三等奖</b></td><td>5+0、4+2</td><td>5000 元</td><td>6666 元</td><td>约 11 万注中 1 注</td></tr><tr><td><b>四等奖</b></td><td>4+1</td><td>300 元</td><td>380 元</td><td>约 7142 注中 1 注</td></tr><tr><td><b>五等奖</b></td><td>4+0、3+2</td><td>150 元</td><td>200 元</td><td>约 1930 注中 1 注</td></tr><tr><td><b>六等奖</b></td><td>3+1、2+2</td><td>15 元</td><td>18 元</td><td>约 168 注中 1 注</td></tr><tr><td><b>七等奖</b></td><td>3+0、2+1、1+2、0+2</td><td>5 元</td><td>7 元</td><td>约 17 注中 1 注</td></tr></tbody></table></div><ul><li>每注任意一个奖级都算上，中奖机会约 1/15（6.67%），绝大多数是七等奖。</li><li>一、二等奖是浮动奖金，按当期中奖人数分；追加投注（每注多花1元，共3元）只对一、二等奖加奖，一等奖追加后最高共 1800 万元。三至七等奖是固定奖金。</li><li>兑奖期限：开奖之日起 60 天内，过期作废。</li><li>这是 2026年2月起执行的新规则（共7个奖级）。网上有些网站还在用旧的9个奖级的表，请以中国体育彩票官方公告为准。</li></ul></details>
 <details class="guide"><summary><b>为什么有这么多模型？</b>（点开）</summary>
 <p>彩票号码有没有规律、规律藏在哪里，事先没人知道。所以我们不押宝在一种方法上，而是让十几种思路不同的方法同时找，再用同样的标准比较：</p>
 <ul>
@@ -679,7 +761,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 </ul>
 <p>每个模型都在过去500期上做过回测，网页里的“回测”数字就是成绩；正数表示比机选好，负数表示不如机选。从下一期起，所有模型的号码都会在开奖前锁定，开奖后自动对奖，记在“历史对照”里。模型5注取的是回测成绩排前5的模型。</p>
 </details>
-{banner}
+{alert_html}{banner}
 <p class="note">{E(status)}</p>
 <section><h2>第 {E(target)} 期 <span class='by cl'>Claude</span> 模型5注参考号码</h2><p class='muted'>预计开奖日：{E(day)}（以官方为准）</p>{five_html}</section>
 <section><h2>第 {E(target)} 期 <span class='by gpt'>ChatGPT</span> 模型6组参考号码</h2>{gpt_html}</section>
@@ -711,7 +793,8 @@ def main():
     bt,weights,tests,meta,forward=evaluate(d,not args.basic)
     forecast_note,forecast_scores=freeze_forecast(d,verified,args.offline,target,day,meta,weights,forward)
     glog=sync_chatgpt(d)
-    make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores,glog)
+    rules=check_rules(d)
+    make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores,glog,rules)
     print(forecast_note,flush=True)
     print("完成！报告：",OUT/"DLT_V22_Report.html",flush=True)
     print("参考记录：",note,flush=True)
