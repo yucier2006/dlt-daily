@@ -635,7 +635,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
     if banner_items:
         deadline=lambda dd:(dt.date.fromisoformat(dd)+dt.timedelta(days=60)).isoformat()
         banner="<section class='winbox'><h2>中奖提醒</h2>"+"".join(f"<div class='draw'><span class='mname'><b>{E(iss)}期</b><br>{who}</span>{balls(pf,'front',fs)}<span class='sep'></span>{balls(pb,'back',bs)}<span class='hits'>{hf}+{hb}</span> <b class='win'>中{pz}</b></div><p class='muted'>开奖日 {E(dd)}；兑奖期限一般为开奖后60天（约到 {deadline(dd)}）。</p>" for iss,dd,who,pf,pb,hf,hb,pz,fs,bs in banner_items)
-        banner+="<p class='muted'>只有真的按这些号码买了彩票才算中奖。奖级按2026年2月起的新规则（共七个奖级）判断；括号内是奖池低于8亿时的固定奖金，奖池超过8亿时三至七等奖上调20%–40%。中奖与金额请以中国体育彩票官方公告和彩票店核验为准。</p></section>"
+        banner+="<p class='muted'>只有真的按这些号码买了彩票才算中奖。奖级按2026年2月起的新规则（共七个奖级）判断；括号内是奖池低于8亿时的固定奖金，奖池超过8亿时三至七等奖上调20%–40%。中奖与金额请以中国体育彩票官方公告和彩票店核验为准。<a href='#prizes'>查看中奖条件和奖金表</a></p></section>"
     elif checked_issues:
         banner=f"<p class='nowin'>最近 {checked_issues[0]} 期：Claude 5注、ChatGPT 6组和6组机选都没有中奖。</p>"
     else: banner=""
@@ -658,6 +658,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <li><b><span class='by cl'>Claude</span> 各模型号码</b>：Claude 的每个模型各自挑出的5+2个号码。“回测”是它在过去500期的表现，负数表示不如随机。</li>
 <li><b>历史对照</b>：每期开奖后自动对奖，Claude 和 ChatGPT 的号码分开列出，最上面有两家对比表。黄框是中了的号码，右边“2+1”表示前区中2个、后区中1个。上面的汇总表比较各模型平均每期中几个，随机理论值约 1.05 个。</li>
 <li><b>最近20期开奖号码</b>：近期开奖结果。</li>
+<li><b>中奖条件、奖级和奖金</b>：在下面单独一栏，点开就能查。</li>
 <li>再往下是技术数据（回测、统计检验），可以不看。</li>
 </ol>
 <p><b>什么时候更新：</b>每3小时自动检查一次，开奖当晚每小时检查一次。GitHub 的定时任务有时会晚几个小时启动，一般开奖后几小时内会更新。开奖号码取自网易彩票、一定牛和两个开源档案，至少两个来源一致才写入。页面顶部的“更新”时间每天都会变；如果超过两天没变，说明自动运行出了问题。</p>
@@ -665,6 +666,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <p><b>开奖了但还没更新：</b>一般开奖后一两个小时内会更新；如果超过一天还没更新，说明来源网站出了问题。可在 GitHub 的 Actions → 更新大乐透 → Run workflow，输入“期号 日期 前区5个 后区2个”手动录入，例如 26150 2026-12-30 1 2 3 4 5 6 7（数字换成官方开奖号码）。</p>
 <p class="muted">中奖请以中国体育彩票官方公告为准。每注一等奖概率都是 1/21,425,712，任何方法都改变不了，请理性购彩。</p>
 </details>
+<details class="guide" id="prizes"><summary><b>中奖条件、奖级和奖金</b>（点开查看）</summary><p>“前+后”表示中了几个号码：例如 <b>4+1</b> 就是前区5个号码里中了4个、后区2个号码里中了1个。号码顺序不用对上。</p><div class="scroll"><table><thead><tr><th>奖级</th><th>中奖条件（前区+后区）</th><th>单注奖金<br>奖池不到8亿</th><th>单注奖金<br>奖池8亿及以上</th><th>中奖机会</th></tr></thead><tbody><tr><td><b>一等奖</b></td><td>5+2</td><td>浮动，最高 1000 万元</td><td>浮动</td><td>约 2143 万注中 1 注</td></tr><tr><td><b>二等奖</b></td><td>5+1</td><td>浮动</td><td>浮动</td><td>约 107 万注中 1 注</td></tr><tr><td><b>三等奖</b></td><td>5+0、4+2</td><td>5000 元</td><td>6666 元</td><td>约 11 万注中 1 注</td></tr><tr><td><b>四等奖</b></td><td>4+1</td><td>300 元</td><td>380 元</td><td>约 7142 注中 1 注</td></tr><tr><td><b>五等奖</b></td><td>4+0、3+2</td><td>150 元</td><td>200 元</td><td>约 1930 注中 1 注</td></tr><tr><td><b>六等奖</b></td><td>3+1、2+2</td><td>15 元</td><td>18 元</td><td>约 168 注中 1 注</td></tr><tr><td><b>七等奖</b></td><td>3+0、2+1、1+2、0+2</td><td>5 元</td><td>7 元</td><td>约 17 注中 1 注</td></tr></tbody></table></div><ul><li>每注任意一个奖级都算上，中奖机会约 1/15（6.67%），绝大多数是七等奖。</li><li>一、二等奖是浮动奖金，按当期中奖人数分；追加投注（每注多花1元，共3元）只对一、二等奖加奖，一等奖追加后最高共 1800 万元。三至七等奖是固定奖金。</li><li>兑奖期限：开奖之日起 60 天内，过期作废。</li><li>这是 2026年2月起执行的新规则（共7个奖级）。网上有些网站还在用旧的9个奖级的表，请以中国体育彩票官方公告为准。</li></ul></details>
 <details class="guide"><summary><b>为什么有这么多模型？</b>（点开）</summary>
 <p>彩票号码有没有规律、规律藏在哪里，事先没人知道。所以我们不押宝在一种方法上，而是让十几种思路不同的方法同时找，再用同样的标准比较：</p>
 <ul>
