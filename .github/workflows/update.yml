@@ -37,9 +37,12 @@ jobs:
           for f in v21_*.json; do [ -f "$f" ] && mv "$f" "v21_results/${f#v21_}"; done
           for f in v22_*.json v22_*.csv; do [ -f "$f" ] && mv "$f" "v22_results/${f#v22_}"; done
           true
+      - name: 读取 ChatGPT 模型的开奖前记录（公开仓库 yucier2006/DLT，读不到也不影响其他部分）
+        run: git clone -q --depth 1 https://github.com/yucier2006/DLT "$RUNNER_TEMP/chatgpt_dlt" || echo "ChatGPT 仓库读取失败，本次跳过"
       - name: 运行模型
         env:
           ADD: ${{ github.event.inputs.add }}
+          CHATGPT_DIR: ${{ runner.temp }}/chatgpt_dlt/DLT_Auto/v222_results/frozen
         run: |
           if [ -n "$ADD" ]; then python DLT_V22.py --add $ADD; else python DLT_V22.py; fi
           cp v22_results/DLT_V22_Report.html index.html

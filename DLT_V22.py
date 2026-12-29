@@ -452,7 +452,49 @@ def freeze_forecast(d,verified,offline,target,day,meta,weights,forward):
     atomic_csv(score,OUT/"forecast_scores.csv")
     return note,score
 
-def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores):
+def chatgpt_groups(issue,ens):
+    """Same rule as ChatGPT's DLT_Picks.groups(): rank Ensemble probabilities, issue-seeded tiebreak."""
+    import random
+    rng=random.Random(int(issue))
+    def rank(area):
+        p=ens[area]
+        return sorted(range(1,len(p)+1),key=lambda i:(-p[i-1],rng.random()))
+    front=rank("front");back=rank("back")[:6]
+    return [{"front":sorted(front[5*i:5*i+5]),"back":sorted([back[i],back[(i+1)%6]])} for i in range(6)]
+
+def sync_chatgpt(d):
+    """Copy ChatGPT's pre-draw records (public repo yucier2006/DLT) once; first copy is kept forever."""
+    path=OUT/"chatgpt_log.json"
+    log=json.loads(path.read_text()) if path.exists() else {}
+    src=Path(os.environ.get("CHATGPT_DIR","/nonexistent"))
+    drawn=set(d.issue)
+    now=dt.datetime.now(ZONE)
+    found=[]
+    for f in sorted(src.glob("*/*.json")) if src.is_dir() else []:
+        try:
+            rec=json.loads(f.read_text(encoding="utf-8"))
+            ver=str(rec.get("version",""))
+            if not re.fullmatch(r"V2\.2\.[2-9]\d*",ver):continue
+            body=json.dumps({k:v for k,v in rec.items() if k!="checksum"},indent=2,ensure_ascii=False,allow_nan=False).encode("utf-8")
+            if hashlib.sha256(body).hexdigest()!=rec["checksum"]:print("ChatGPT 记录校验失败：",f.name);continue
+            issue=rec["target_issue"];ens=rec["probabilities"]["Ensemble"]
+            if not re.fullmatch(r"\d{5}",issue) or len(ens["front"])!=35 or len(ens["back"])!=12:continue
+            if not rec["data_through"]<issue:continue
+            found.append((issue,rec["created_at"],ver,rec,ens))
+        except Exception as e:print("ChatGPT 记录无法读取：",f.name,e)
+    for issue,created,ver,rec,ens in sorted(found,key=lambda x:(x[0],x[1])):
+        if issue in log:continue
+        day=dt.date.fromisoformat(rec["tentative_date"])
+        on_time=issue not in drawn and now<dt.datetime.combine(day,CUTOFF,tzinfo=ZONE)
+        log[issue]={"version":ver,"created_at":created,"data_through":rec["data_through"],"checksum":rec["checksum"],
+                    "first_seen":now.isoformat(),"on_time":on_time,"groups":chatgpt_groups(issue,ens),
+                    "source":"https://github.com/yucier2006/DLT"}
+        print(f"已收录 ChatGPT 第 {issue} 期六组（{'开奖前' if on_time else '开奖后才收到'}）",flush=True)
+    if log:atomic_text(path,json.dumps(log,ensure_ascii=False,indent=2))
+    return log
+
+def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores,glog=None):
+    glog=glog or {}
     E=lambda x:html.escape(str(x))
     def tab(headers,rows):
         return "<div class='scroll'><table><thead><tr>"+"".join("<th>"+E(i)+"</th>" for i in headers)+"</tr></thead><tbody>"+"".join("<tr>"+"".join("<td>"+E(x)+"</td>" for x in row)+"</tr>" for row in rows)+"</tbody></table></div>"
@@ -506,11 +548,26 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         if target not in five_log and tickets:
             five_log[target]=[m for *_,m in tickets]; atomic_text(FIVE,json.dumps(five_log,ensure_ascii=False,indent=2))
         five_html+="<p class='muted'>取回测最近500期表现最好的5个模型，各出1注；开奖后在“历史对照”里自动对奖。这些模型回测都没有胜过随机，每注中奖概率与任意号码相同（一等奖 1/21,425,712）。仅供娱乐，请量力而行。</p>"
+    def gpt_lines(groups,fs=(),bs=(),score=False):
+        out=""
+        for i,g in enumerate(groups,1):
+            extra=""
+            if score:
+                hf,hb=len(set(fs)&set(g["front"])),len(set(bs)&set(g["back"]));pz=prize(hf,hb)
+                extra=f"<span class='hits'>{hf}+{hb}</span>"+(f" <b class='win'>中{pz}</b>" if pz else "")
+            out+=f"<div class='draw'><span class='mname'><span class='by gpt'>ChatGPT</span> 第{i}组</span>{balls(g['front'],'front',fs)}<span class='sep'></span>{balls(g['back'],'back',bs)}{extra}</div>"
+        return out
+    ge=glog.get(target)
+    if ge:
+        gpt_html=gpt_lines(ge["groups"])+f"<p class='muted'>ChatGPT 模型（V2.2.2，21个模型合成）锁定时间：{E(ge['created_at'][:16].replace('T',' '))}（北京）；本站收到时间：{E(ge['first_seen'][:16].replace('T',' '))}。做法：35个前区号码按它的综合模型估计值排序，取前30个每5个一组；后区取前6个两两配对。6组前区互不重复。它自己的回测同样没有胜过随机。</p>"
+    else:
+        gpt_html="<p class='muted'>本期 ChatGPT 号码尚未收到。网页每次更新时会去 ChatGPT 的网站（yucier2006/DLT）读取它开奖前锁定的记录；开奖前没收到的期次不计入比较。</p>"
     recent=d.iloc[::-1].head(20)
     recent_html="".join(f"<div class='draw'><span class='mname'><b>{E(x.issue)}</b><br><span class='muted'>{E(x.date)}</span></span>"+"".join(f"<b class='ball front'>{int(getattr(x,c)):02}</b>" for c in COLS[2:7])+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{int(getattr(x,c)):02}</b>" for c in COLS[7:])+"</div>" for x in recent.itertuples())
     res={r[0]:(r[1],set(r[2:7]),set(r[7:])) for r in d[COLS].itertuples(index=False,name=None)}
+    rlog=json.loads((OUT/"reference_log.json").read_text())["records"] if (OUT/"reference_log.json").exists() else {}
     allrec=json.loads(flog.read_text())["records"] if flog.exists() else {}
-    hist=[];blocks=[]
+    hist=[];blocks=[];gpt_rows=[]
     first=min(allrec) if allrec else None
     for issue in sorted((i for i in res if first and i>=first),reverse=True):
         if issue not in allrec:
@@ -529,44 +586,64 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             pz=prize(hf,hb) if hf is not None and hb is not None else None
             tag=" <b class='win'>中"+pz+"</b>" if pz else ""
             five_mark=" <span class='muted'>（5注之一）</span>" if m in five_log.get(issue,[]) else ""
-            rows.append(f"<div class='draw'><span class='mname'>{E(LABELS.get(m,m))}{five_mark}</span>{balls(pf,'front',fset)}<span class='sep'></span>{balls(pb,'back',bset)}<span class='hits'>{hit_txt}</span>{tag}</div>")
+            rows.append(f"<div class='draw'><span class='mname'><span class='by cl'>Claude</span> {E(LABELS.get(m,m))}{five_mark}</span>{balls(pf,'front',fset)}<span class='sep'></span>{balls(pb,'back',bset)}<span class='hits'>{hit_txt}</span>{tag}</div>")
+        gx=glog.get(issue);gpart=""
+        if gx:
+            for i,g in enumerate(gx["groups"],1):
+                hf,hb=len(fset&set(g["front"])),len(bset&set(g["back"]))
+                gpt_rows.append({"issue":issue,"date":dday,"group":i,"front":" ".join(f"{n:02}" for n in g["front"]),"back":" ".join(f"{n:02}" for n in g["back"]),
+                                 "front_hits":hf,"back_hits":hb,"on_time":gx["on_time"]})
+            late="" if gx["on_time"] else f"<p class='muted'>这一期的 ChatGPT 记录是开奖后才收到的（它的记录写明 {E(gx['created_at'][:16].replace('T',' '))} 锁定，校验通过），仅作参考，不计入下面的统计。</p>"
+            gpart="<h3 class='sub'><span class='by gpt'>ChatGPT</span> 模型6组</h3>"+gpt_lines(gx["groups"],fset,bset,True)+late
         if len(blocks)<20:
             win="".join(f"<b class='ball front'>{n:02}</b>" for n in sorted(fset))+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{n:02}</b>" for n in sorted(bset))
-            blocks.append(f"<details{' open' if not blocks else ''}><summary><b>{E(issue)}</b> · {E(dday)}</summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div>{''.join(rows)}</details>")
+            blocks.append(f"<details{' open' if not blocks else ''}><summary><b>{E(issue)}</b> · {E(dday)}</summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div><h3 class='sub'><span class='by cl'>Claude</span> 各模型号码</h3>{''.join(rows)}{gpart}</details>")
     hdf=pd.DataFrame(hist,columns=["issue","date","model","front","back","front_hits","back_hits"])
     hdf[["front_hits","back_hits"]]=hdf[["front_hits","back_hits"]].astype("Int64")
     atomic_csv(hdf,OUT/"model_picks.csv")
     if blocks:
         full=hdf.dropna(subset=["front_hits","back_hits"])
         g=full.assign(t=full.front_hits+full.back_hits).groupby("model").t.agg(["size","mean"]).sort_values("mean",ascending=False)
-        summary=tab(["模型","已对奖期数","平均命中","随机理论值"],[[LABELS.get(i,i),int(r["size"]),f"{r['mean']:.2f}",f"{25/35+4/12:.2f}"] for i,r in g.iterrows()])
+        gdf=pd.DataFrame(gpt_rows,columns=["issue","date","group","front","back","front_hits","back_hits","on_time"])
+        atomic_csv(gdf,OUT/"chatgpt_picks.csv")
+        five_rows=full[full.apply(lambda x:x.model in five_log.get(x.issue,[]),axis=1)] if len(full) else full
+        rl=[(len(res[i][1]&set(gg["front"]))+len(res[i][2]&set(gg["back"]))) for i,e in rlog.items() if i in res for gg in e["groups"]]
+        ok=gdf[gdf.on_time.astype(bool)] if len(gdf) else gdf
+        cmp_rows=[]
+        if len(five_rows):cmp_rows.append(["Claude 模型5注",f"{five_rows.issue.nunique()} 期 / {len(five_rows)} 注",f"{(five_rows.front_hits+five_rows.back_hits).mean():.2f}"])
+        if len(ok):cmp_rows.append(["ChatGPT 模型6组",f"{ok.issue.nunique()} 期 / {len(ok)} 注",f"{(ok.front_hits+ok.back_hits).mean():.2f}"])
+        if rl:cmp_rows.append(["6组机选（随机对照）",f"{len(rl)//6} 期 / {len(rl)} 注",f"{np.mean(rl):.2f}"])
+        compare=tab(["谁出的号码","已对奖","每注平均命中"],[r+[f"{25/35+4/12:.2f}"] for r in cmp_rows]).replace("<th>每注平均命中</th>","<th>每注平均命中</th><th>随机理论值</th>") if cmp_rows else ""
+        summary=("<h3 class='sub'>Claude 与 ChatGPT 对比</h3>"+compare+"<p class='muted'>只统计开奖前锁定的号码。期数少时谁高谁低全凭运气，要累积几百期才看得出差别。</p><h3 class='sub'><span class='by cl'>Claude</span> 各模型</h3>" if compare else "")+tab(["模型","已对奖期数","平均命中","随机理论值"],[[LABELS.get(i,i),int(r["size"]),f"{r['mean']:.2f}",f"{25/35+4/12:.2f}"] for i,r in g.iterrows()])
         history_html=summary+"<p class='muted'>只统计前后区都有号码的模型。期数少时高低全凭运气。</p>"+"".join(blocks)+"<p class='muted'>黄框为命中号码；右侧为命中个数（前区+后区）。网页显示最近20期，全部记录见 v22_results/model_picks.csv。</p>"
     else: history_html="<p class='muted'>暂无已开奖的冻结记录。</p>"
-    rlog=json.loads((OUT/"reference_log.json").read_text())["records"] if (OUT/"reference_log.json").exists() else {}
     banner_items=[];checked_issues=[]
-    for issue in sorted((i for i in set(allrec)|set(rlog) if i in res),reverse=True)[:3]:
+    for issue in sorted((i for i in set(allrec)|set(rlog)|set(glog) if i in res),reverse=True)[:3]:
         dday,fset,bset=res[issue]; checked_issues.append(issue)
         for i,m in enumerate(five_log.get(issue,[]),1):
             if m not in allrec.get(issue,{}).get("probabilities",{}):continue
             pf,pb=model_picks(issue,m,allrec[issue]["probabilities"][m])
             if pf is None or pb is None:continue
             hf,hb=len(fset&set(pf)),len(bset&set(pb)); pz=prize(hf,hb)
-            if pz: banner_items.append((issue,dday,f"模型第{i}注（{LABELS.get(m,m)}）",pf,pb,hf,hb,pz,fset,bset))
+            if pz: banner_items.append((issue,dday,f"<span class='by cl'>Claude</span> 第{i}注（{LABELS.get(m,m)}）",pf,pb,hf,hb,pz,fset,bset))
+        for i,g in enumerate(glog.get(issue,{}).get("groups",[]),1):
+            hf,hb=len(fset&set(g["front"])),len(bset&set(g["back"])); pz=prize(hf,hb)
+            if pz: banner_items.append((issue,dday,f"<span class='by gpt'>ChatGPT</span> 第{i}组",g["front"],g["back"],hf,hb,pz,fset,bset))
         for i,g in enumerate(rlog.get(issue,{}).get("groups",[]),1):
             hf,hb=len(fset&set(g["front"])),len(bset&set(g["back"])); pz=prize(hf,hb)
-            if pz: banner_items.append((issue,dday,f"机选第{i}组",g["front"],g["back"],hf,hb,pz,fset,bset))
+            if pz: banner_items.append((issue,dday,f"机选第{i}组（随机对照）",g["front"],g["back"],hf,hb,pz,fset,bset))
     if banner_items:
         deadline=lambda dd:(dt.date.fromisoformat(dd)+dt.timedelta(days=60)).isoformat()
-        banner="<section class='winbox'><h2>中奖提醒</h2>"+"".join(f"<div class='draw'><span class='mname'><b>{E(iss)}期</b><br>{E(who)}</span>{balls(pf,'front',fs)}<span class='sep'></span>{balls(pb,'back',bs)}<span class='hits'>{hf}+{hb}</span> <b class='win'>中{pz}</b></div><p class='muted'>开奖日 {E(dd)}；兑奖期限一般为开奖后60天（约到 {deadline(dd)}）。</p>" for iss,dd,who,pf,pb,hf,hb,pz,fs,bs in banner_items)
+        banner="<section class='winbox'><h2>中奖提醒</h2>"+"".join(f"<div class='draw'><span class='mname'><b>{E(iss)}期</b><br>{who}</span>{balls(pf,'front',fs)}<span class='sep'></span>{balls(pb,'back',bs)}<span class='hits'>{hf}+{hb}</span> <b class='win'>中{pz}</b></div><p class='muted'>开奖日 {E(dd)}；兑奖期限一般为开奖后60天（约到 {deadline(dd)}）。</p>" for iss,dd,who,pf,pb,hf,hb,pz,fs,bs in banner_items)
         banner+="<p class='muted'>只有真的按这些号码买了彩票才算中奖。奖级按2026年2月起的新规则（共七个奖级）判断；括号内是奖池低于8亿时的固定奖金，奖池超过8亿时三至七等奖上调20%–40%。中奖与金额请以中国体育彩票官方公告和彩票店核验为准。</p></section>"
     elif checked_issues:
-        banner=f"<p class='nowin'>最近 {checked_issues[0]} 期：模型5注与6组机选都没有中奖。</p>"
+        banner=f"<p class='nowin'>最近 {checked_issues[0]} 期：Claude 5注、ChatGPT 6组和6组机选都没有中奖。</p>"
     else: banner=""
     latest=d.iloc[-1];actual=" ".join(f"{int(latest[c]):02}" for c in COLS[2:7])+" + "+" ".join(f"{int(latest[c]):02}" for c in COLS[7:])
     optional="；".join(meta["optional_notes"]) if meta["optional_notes"] else "未运行 XGBoost / LSTM（--basic）。"
     description=f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>大乐透 V2.2 研究报告</title>
 <style>
-*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.winbox{{background:#fff4d6;border:3px solid #e0a100;border-radius:15px;padding:16px 18px;margin:16px 0}}.winbox h2{{color:#9a5b00;font-size:22px}}.win{{background:#d93025;color:#fff;border-radius:8px;padding:2px 8px;margin-left:8px;font-size:14px;white-space:nowrap}}.nowin{{background:#fff;border:1px solid #e1e5ed;border-radius:12px;padding:10px 14px}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
+*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.winbox{{background:#fff4d6;border:3px solid #e0a100;border-radius:15px;padding:16px 18px;margin:16px 0}}.winbox h2{{color:#9a5b00;font-size:22px}}.win{{background:#d93025;color:#fff;border-radius:8px;padding:2px 8px;margin-left:8px;font-size:14px;white-space:nowrap}}.nowin{{background:#fff;border:1px solid #e1e5ed;border-radius:12px;padding:10px 14px}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.by{{display:inline-block;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;color:#fff;line-height:1.6}}.by.cl{{background:#c96442}}.by.gpt{{background:#10a37f}}h3.sub{{font-size:15px;margin:14px 0 2px;color:#334155}}.mname{{width:150px}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.mname{{width:96px;flex-shrink:0}}.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
 </style></head><body><main>
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div></div>
@@ -574,15 +651,17 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <script async src="https://busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script>
 <details class="guide" open><summary><b>怎么看这个网页</b>（点这里可收起）</summary>
 <ol>
-<li><b>模型5注参考号码</b>：下一期开奖前自动生成并锁定，开奖后不会改。想买的话看这一栏。</li>
-<li><b>随机对照号码（6组机选）</b>：电脑随机抽的，相当于机选，只用来和模型5注比较，不用管它。</li>
-<li><b>各模型号码</b>：每个模型各自挑出的5+2个号码。“回测”是它在过去500期的表现，负数表示不如随机。</li>
-<li><b>历史对照</b>：每期开奖后自动对奖。黄框是中了的号码，右边“2+1”表示前区中2个、后区中1个。上面的汇总表比较各模型平均每期中几个，随机理论值约 1.05 个。</li>
+<li>网页上有两家的号码：橙色 <span class='by cl'>Claude</span> 标签是 Claude 做的模型出的号码；绿色 <span class='by gpt'>ChatGPT</span> 标签是 ChatGPT 做的模型出的号码（从它的网站 yucier2006.github.io/DLT 读取）。</li>
+<li><b><span class='by cl'>Claude</span> 模型5注参考号码</b>：下一期开奖前自动生成并锁定，开奖后不会改。</li>
+<li><b><span class='by gpt'>ChatGPT</span> 模型6组参考号码</b>：ChatGPT 的模型在开奖前锁定的6组，本站照它的规则原样显示，开奖后一起对奖。</li>
+<li><b>随机对照号码（6组机选）</b>：本站程序随机抽的，相当于机选，用来和两家模型比较，不用管它。</li>
+<li><b><span class='by cl'>Claude</span> 各模型号码</b>：Claude 的每个模型各自挑出的5+2个号码。“回测”是它在过去500期的表现，负数表示不如随机。</li>
+<li><b>历史对照</b>：每期开奖后自动对奖，Claude 和 ChatGPT 的号码分开列出，最上面有两家对比表。黄框是中了的号码，右边“2+1”表示前区中2个、后区中1个。上面的汇总表比较各模型平均每期中几个，随机理论值约 1.05 个。</li>
 <li><b>最近20期开奖号码</b>：近期开奖结果。</li>
 <li>再往下是技术数据（回测、统计检验），可以不看。</li>
 </ol>
 <p><b>什么时候更新：</b>每3小时自动检查一次，开奖当晚每小时检查一次。GitHub 的定时任务有时会晚几个小时启动，一般开奖后几小时内会更新。开奖号码取自网易彩票、一定牛和两个开源档案，至少两个来源一致才写入。页面顶部的“更新”时间每天都会变；如果超过两天没变，说明自动运行出了问题。</p>
-<p><b>怎么判断模型有没有用：</b>看“历史对照”汇总表，累积几百期后，如果模型5注的平均命中明显高于 1.05、也高于机选，才说明有用。头几期谁高谁低都是运气。</p>
+<p><b>怎么判断模型有没有用：</b>看“历史对照”汇总表，累积几百期后，如果 Claude 5注或 ChatGPT 6组的每注平均命中明显高于 1.05、也高于机选，才说明有用。头几期谁高谁低都是运气。</p>
 <p><b>开奖了但还没更新：</b>一般开奖后一两个小时内会更新；如果超过一天还没更新，说明来源网站出了问题。可在 GitHub 的 Actions → 更新大乐透 → Run workflow，输入“期号 日期 前区5个 后区2个”手动录入，例如 26150 2026-12-30 1 2 3 4 5 6 7（数字换成官方开奖号码）。</p>
 <p class="muted">中奖请以中国体育彩票官方公告为准。每注一等奖概率都是 1/21,425,712，任何方法都改变不了，请理性购彩。</p>
 </details>
@@ -600,9 +679,10 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 </details>
 {banner}
 <p class="note">{E(status)}</p>
-<section><h2>第 {E(target)} 期 模型5注参考号码</h2><p class='muted'>预计开奖日：{E(day)}（以官方为准）</p>{five_html}</section>
+<section><h2>第 {E(target)} 期 <span class='by cl'>Claude</span> 模型5注参考号码</h2><p class='muted'>预计开奖日：{E(day)}（以官方为准）</p>{five_html}</section>
+<section><h2>第 {E(target)} 期 <span class='by gpt'>ChatGPT</span> 模型6组参考号码</h2>{gpt_html}</section>
 <section><h2>第 {E(target)} 期 随机对照号码（6组机选）</h2><p>预计开奖日：{E(day)}（以官方为准）。{E(note)}</p>{picks}<p class="muted">这6组是电脑随机抽的，相当于机选，作为“对照组”：长期比较模型5注与机选的命中，就能看出模型有没有用。单注一等奖概率 1/21,425,712。</p></section>
-<section><h2>第 {E(target)} 期 各模型号码</h2>{model_html}</section>
+<section><h2>第 {E(target)} 期 <span class='by cl'>Claude</span> 各模型号码</h2>{model_html}</section>
 <section><h2>历史对照：每期各模型号码与开奖</h2>{history_html}</section>
 <section><h2>最近20期开奖号码</h2>{recent_html}</section>
 <section><h2>样本外回测</h2><p>训练 {meta['train_n']} 期（前300期暖机）；验证期 {E(meta['validation_start'])}–{E(meta['validation_end'])}；独立留出 {E(meta['holdout_start'])}–{E(meta['holdout_end'])}（500期）。100/300期为重叠子集；与V1.1已经检查过的500期大量重叠，不构成新的独立前瞻验证。Brier 改善为正表示概率误差低于均匀基准，不等于中奖概率改善。</p>{models}<p class="muted">模型间命中p值作Holm校正。概率相同的号码按随机顺序取，等概率基准因此等同随机选号。理论平均命中 {25/35+4/12:.4f}。</p><p class="note">仅比较历史留出结果，未确认可重复预测优势。{E(optional)}</p></section>
@@ -628,7 +708,8 @@ def main():
     print("正在进行训练、验证集权重拟合和最后500期独立测试……",flush=True)
     bt,weights,tests,meta,forward=evaluate(d,not args.basic)
     forecast_note,forecast_scores=freeze_forecast(d,verified,args.offline,target,day,meta,weights,forward)
-    make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores)
+    glog=sync_chatgpt(d)
+    make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,forecast_note,forecast_scores,glog)
     print(forecast_note,flush=True)
     print("完成！报告：",OUT/"DLT_V22_Report.html",flush=True)
     print("参考记录：",note,flush=True)
