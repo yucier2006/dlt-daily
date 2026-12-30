@@ -12,5 +12,12 @@
     "HistGradientBoosting",
     "LagMLP",
     "Logistic"
+  ],
+  "27001": [
+    "XGBoost",
+    "RandomForest",
+    "HistGradientBoosting",
+    "LagMLP",
+    "Logistic"
   ]
 }
