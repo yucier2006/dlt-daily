@@ -24,6 +24,11 @@ LEGACY = ROOT / "v21_results"
 MANUAL = OUT / "manual_issues.json"
 # Sales close before the evening draw; freeze only before this Beijing time on draw day.
 CUTOFF = dt.time(20, 0)
+# V2.3 (decided 2026-12-30): models train only on draws from 2014 on. Reason: the bias test found the
+# 2007-2013 front zone heavily favoured 29-35, which stopped in late 2013. Chosen from that test,
+# not from any model's score. Forecasts frozen before the change keep their old version.
+TRAIN_FROM = "2014-01-01"
+MODEL_VERSION = "V2.3"
 COLS = ["issue", "date", "f1", "f2", "f3", "f4", "f5", "b1", "b2"]
 PRIMARY = "https://raw.githubusercontent.com/ashin005/chinese-lottery-open-data/main/data/dlt-history.csv"
 CHECK = "https://raw.githubusercontent.com/gudaoxuri/lottery_history/main/data/dlt.json"
@@ -504,7 +509,7 @@ def freeze_forecast(d,verified,offline,target,day,meta,weights,forward):
             "script_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "v1_sha256":hashlib.sha256((ROOT/"dlt_model.py").read_bytes()).hexdigest(),
             "versions":versions,"seed":v1.SEED,"training_end":meta["train_end"],
-            "weights":weights.to_dict(orient="records"),"probabilities":forward,"source":"V2.2",
+            "weights":weights.to_dict(orient="records"),"probabilities":forward,"source":MODEL_VERSION,"training_from":TRAIN_FROM,
             "missing_models":sorted({"XGBoost","LSTM"}-set(forward)),
             "note":"47个边际出现概率用于前瞻Brier评分；不是完整组合中奖概率。"}
         miss=sorted({"XGBoost","LSTM"}-set(forward))
@@ -715,6 +720,8 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
     res={r[0]:(r[1],set(r[2:7]),set(r[7:])) for r in d[COLS].itertuples(index=False,name=None)}
     rlog=json.loads((OUT/"reference_log.json").read_text())["records"] if (OUT/"reference_log.json").exists() else {}
     allrec=json.loads(flog.read_text())["records"] if flog.exists() else {}
+    ver=lambda i:"新版" if allrec.get(i,{}).get("training_from") else "旧版"
+    new_start=min((i for i,e in allrec.items() if e.get("training_from")),default=None)
     hist=[];blocks=[];gpt_rows=[]
     first=min(allrec) if allrec else None
     for issue in sorted((i for i in res if first and i>=first),reverse=True):
@@ -745,7 +752,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
             gpart="<h3 class='sub'><span class='by gpt'>ChatGPT</span> 模型6组</h3>"+gpt_lines(gx["groups"],fset,bset,True,issue)+late
         if len(blocks)<20:
             win="".join(f"<b class='ball front'>{n:02}</b>" for n in sorted(fset))+"<span class='sep'></span>"+"".join(f"<b class='ball back'>{n:02}</b>" for n in sorted(bset))
-            blocks.append(f"<details{' open' if not blocks else ''}><summary><b>{E(issue)}</b> · {E(dday)}</summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div><h3 class='sub'><span class='by cl'>Claude</span> 各模型号码</h3>{''.join(rows)}{gpart}</details>")
+            blocks.append(f"<details{' open' if not blocks else ''}><summary><b>{E(issue)}</b> · {E(dday)}</summary><div class='draw'><span class='mname'><b>开奖号码</b></span>{win}</div><h3 class='sub'><span class='by cl'>Claude</span> 各模型号码 <span class='ver'>{ver(issue)}</span></h3>{''.join(rows)}{gpart}</details>")
     hdf=pd.DataFrame(hist,columns=["issue","date","model","front","back","front_hits","back_hits"])
     hdf[["front_hits","back_hits"]]=hdf[["front_hits","back_hits"]].astype("Int64")
     atomic_csv(hdf,OUT/"model_picks.csv")
@@ -757,35 +764,45 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         ok=gdf[gdf.on_time.astype(bool)] if len(gdf) else gdf
         parse=lambda v:[int(x) for x in v.split()]
         players=[]
-        it=[]
-        for issue in sorted(five_log):
-            if issue not in res:continue
-            r5=full[(full.issue==issue)&(full.model.isin(five_log[issue]))]
-            if len(r5):it.append((issue,[(parse(x.front),parse(x.back)) for x in r5.itertuples()]))
-        if it:players.append(("<span class='by cl'>Claude</span> 模型5注","Claude 模型5注",it))
+        for vv in ("新版","旧版"):
+            it=[]
+            for issue in sorted(five_log):
+                if issue not in res or ver(issue)!=vv:continue
+                r5=full[(full.issue==issue)&(full.model.isin(five_log[issue]))]
+                if len(r5):it.append((issue,[(parse(x.front),parse(x.back)) for x in r5.itertuples()]))
+            if it:players.append((f"<span class='by cl'>Claude</span> 模型5注 <span class='ver'>{vv}</span>",f"Claude 模型5注（{vv}）",it,""))
         it=[(i,[(parse(x.front),parse(x.back)) for x in grp.itertuples()]) for i,grp in ok.groupby("issue")] if len(ok) else []
-        if it:players.append(("<span class='by gpt'>ChatGPT</span> 模型6组","ChatGPT 模型6组",it))
+        if it:players.append(("<span class='by gpt'>ChatGPT</span> 模型6组","ChatGPT 模型6组",it,""))
         it=[(i,[(g["front"],g["back"]) for g in e["groups"]]) for i,e in sorted(rlog.items()) if i in res]
-        if it:players.append(("6组机选（随机对照）","6组机选",it))
-        for mname,grp in full.groupby("model"):
-            players.append((f"<span class='by cl'>Claude</span> {E(LABELS.get(mname,mname))}",mname,[(x.issue,[(parse(x.front),parse(x.back))]) for x in grp.itertuples()]))
+        if it:players.append(("6组机选（随机对照）","6组机选",it,""))
+        for vv in ("新版","旧版"):
+            for mname,grp in full[full.issue.map(ver)==vv].groupby("model"):
+                players.append((f"<span class='by cl'>Claude</span> {E(LABELS.get(mname,mname))} <span class='ver'>{vv}</span>",f"{mname}（{vv}）",[(x.issue,[(parse(x.front),parse(x.back))]) for x in grp.itertuples()],"old" if vv=="旧版" else ""))
         lt=[]
-        for who,key,it in players:
+        for who,key,it,grp in players:
             obs,nt,pv=live_test([(res[i][1],res[i][2],t) for i,t in it])
-            lt.append({"who":who,"key":key,"start":min(i for i,_ in it),"issues":len(it),"tickets":nt,"hits":obs,"mean":obs/nt,"p":pv})
+            lt.append({"who":who,"key":key,"start":min(i for i,_ in it),"end":max(i for i,_ in it),"issues":len(it),"tickets":nt,"hits":obs,"mean":obs/nt,"p":pv,"group":grp})
         adj=v1.holm(np.array([x["p"] for x in lt]))
         for x,h in zip(lt,adj):
             x["p_holm"]=float(h);x["passed"]=bool(x["issues"]>=PASS_MIN_ISSUES and h<PASS_ALPHA)
-        atomic_csv(pd.DataFrame([{k:v for k,v in x.items() if k!="who"} for x in lt]),OUT/"live_tests.csv")
+        atomic_csv(pd.DataFrame([{k:v for k,v in x.items() if k not in ("who","group")} for x in lt]),OUT/"live_tests.csv")
         live_k=len(lt);passed=[x for x in lt if x["passed"]]
         def verdict(x):
             if x["passed"]:return "<b class='pass'>达标</b>"
             if x["issues"]<PASS_MIN_ISSUES:return f"未达标<br><span class='muted'>期数不够 {x['issues']}/{PASS_MIN_ISSUES}</span>"
             return "未达标<br><span class='muted'>和随机无显著差别</span>"
-        trs="".join(f"<tr><td>{x['who']}<br><span class='muted'>从 {E(x['start'])} 期起</span></td><td>{x['issues']} 期<br><span class='muted'>{x['tickets']} 注</span></td><td><b>{x['mean']:.2f}</b></td><td>{verdict(x)}<br><span class='muted'>校正p {x['p_holm']:.2f}</span></td></tr>" for x in lt)
+        def tr(x):
+            span=f"{E(x['start'])}–{E(x['end'])} 期" if x["group"] or x["key"].endswith("（旧版）") else f"从 {E(x['start'])} 期起"
+            return f"<tr><td>{x['who']}<br><span class='muted'>{span}</span></td><td>{x['issues']} 期<br><span class='muted'>{x['tickets']} 注</span></td><td><b>{x['mean']:.2f}</b></td><td>{verdict(x)}<br><span class='muted'>校正p {x['p_holm']:.2f}</span></td></tr>"
+        thead="<div class='scroll'><table class='compact'><thead><tr><th>谁出的号码</th><th>已对奖</th><th>每注平均命中</th><th>及格线</th></tr></thead><tbody>"
+        trs="".join(tr(x) for x in lt if x["group"]!="old")
+        old_rows=[x for x in lt if x["group"]=="old"]
+        new_note=("" if any(x["key"].endswith("（新版）") and x["key"]!="Claude 模型5注（新版）" for x in lt) else
+                  f"<p class='muted'>Claude 的新版模型（只用2014年以后的数据训练）从 {E(new_start or '下一')} 期起计分，开奖后出现在这里。</p>")
+        old_html=(f"<details><summary>Claude 各模型 旧版成绩（用全部历史训练，已停用；点开）</summary>{thead}{''.join(tr(x) for x in old_rows)}</tbody></table></div><p class='muted'>旧版成绩单独保留，不和新版混算。</p></details>" if old_rows else "")
         head=(f"<p class='alertline'><b>及格线结论：</b>有 {len(passed)} 个号码来源达标："+"、".join(x["key"] for x in passed)+"。这是重要信号，但仍需继续观察，确认不是偶然。</p>") if passed else \
              "<p class='okline'><b>及格线结论：</b>目前没有任何号码来源达标。两家模型和机选一样，都还看不出比随机好。</p>"
-        live_html=(head+"<div class='scroll'><table class='compact'><thead><tr><th>谁出的号码</th><th>已对奖</th><th>每注平均命中</th><th>及格线</th></tr></thead><tbody>"+trs+"</tbody></table></div>"
+        live_html=(head+thead+trs+"</tbody></table></div>"+new_note+old_html
             +f"<p class='muted'>每注平均命中的随机理论值是 {25/35+4/12:.2f}。“校正p”是校正后的p值（见下面解释）。只统计开奖前锁定的号码，开奖后才收到的不算。</p>"
             +f"<p><b>及格线是事先定好的，以后不会改：</b>① 至少有 {PASS_MIN_ISSUES} 期开奖前锁定的号码；② “比随机好”的校正后p值小于 {PASS_ALPHA}。两条都满足才算达标。</p>"
             +f"<ul class='muted'><li><b>p值</b>是“纯靠运气也能拿到这么好（或更好）成绩的机会”。越小，越说明不是运气。表里的p值是按号码精确算出来的，不是估计。</li>"
@@ -842,7 +859,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
         over="、".join(f"{i:02d}" for i in bias["old_over"])
         bias_html=(now_line+"<div class='scroll'><table class='compact'><thead><tr><th>时期</th><th>期数</th><th>前区<br><span class='muted'>35个号码</span></th><th>后区<br><span class='muted'>12个号码</span></th></tr></thead><tbody>"+era_rows+"</tbody></table></div>"
             +f"<p><b>历史上的发现：</b>2007–2013年，前区的大号（{E(over)}号）出得明显偏多：平均每期开出 {hi_old:.2f} 个 29–35 号，理论上应是 1.00 个，纯属巧合的可能性几乎为零。大约从2013年下半年起，这个现象消失了，2014年以来平均每期 {hi_now:.2f} 个，完全正常。原因无从得知，可能和当时的摇奖设备或号码球有关，也不排除早期档案有误。</p>"
-            +"<p><b>这对模型意味着什么：</b>部分模型（例如“贝叶斯历史频率”，以及拿它当特征的机器学习模型）用的是全部历史，所以至今仍偏爱 29–35 号。这是2013年以前的旧偏差留下的影响，不代表这些号码现在更容易出。</p>"
+            +"<p><b>这对模型意味着什么：</b>部分模型（例如“贝叶斯历史频率”，以及拿它当特征的机器学习模型）用的是全部历史，所以一直偏爱 29–35 号。这是2013年以前的旧偏差留下的影响，不代表这些号码现在更容易出。因此从 "+E(new_start or "下一")+" 期起，Claude 的模型改为只用2014年以后的数据训练（新版）；旧版成绩单独保留。</p>"
             +f"<p class='muted'>检验方法：每个号码的出现次数和理论次数比（卡方检验，已按“一期5个号码不重复”修正）；相邻两期重复的号码个数和理论值比（2014年以来前区平均 {lf[0]:.3f} 个、理论 {lf[1]:.3f} 个；后区平均 {lb[0]:.3f} 个、理论 {lb[1]:.3f} 个）。“2014年以来”的6项检验一起做 Holm 校正，47个号码单独检验时也一起校正。2013/2014 这条分界是看数据发现的，属于事后发现。中国体彩会轮换使用多套号码球和摇奖机，我们不知道每期用的是哪一套，所以只能检验整体。</p>")
     else:bias_html="<p class='muted'>暂无</p>"
     latest=d.iloc[-1];actual=" ".join(f"{int(latest[c]):02}" for c in COLS[2:7])+" + "+" ".join(f"{int(latest[c]):02}" for c in COLS[7:])
@@ -850,7 +867,7 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
     description=f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>大乐透 V2.2 研究报告</title><meta name="build" content="{E(dt.datetime.now(ZONE).strftime('%Y%m%d%H%M%S'))}">
 <script>(function(){{try{{var b=document.querySelector('meta[name=build]').content;fetch(location.pathname+'?nc='+Date.now(),{{cache:'no-store'}}).then(function(r){{return r.text()}}).then(function(t){{var m=t.match(/<meta name="build" content="([0-9]+)"/);if(m&&m[1]>b){{location.replace(location.pathname+'?v='+m[1]+location.hash)}}}}).catch(function(){{}})}}catch(e){{}}}})();</script>
 <style>
-*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.winbox{{background:#fff4d6;border:3px solid #e0a100;border-radius:15px;padding:16px 18px;margin:16px 0}}.winbox h2{{color:#9a5b00;font-size:22px}}.win{{background:#d93025;color:#fff;border-radius:8px;padding:2px 8px;margin-left:8px;font-size:14px;white-space:nowrap}}.nowin{{background:#fff;border:1px solid #e1e5ed;border-radius:12px;padding:10px 14px}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.alert{{background:#fde8e8;border:3px solid #d93025;border-radius:15px}}.alert h2{{color:#b3261e}}.okline{{background:#e8f5ee;border-radius:10px;padding:8px 12px}}.alertline{{background:#fde8e8;border-radius:10px;padding:8px 12px}}table.compact{{white-space:normal}}table.compact td,table.compact th{{padding:8px 7px;vertical-align:top}}@media(max-width:500px){{table.compact{{font-size:13px}}}}.pass{{background:#137333;color:#fff;border-radius:6px;padding:1px 8px}}.bad{{color:#b3261e}}.by{{display:inline-block;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;color:#fff;line-height:1.6}}.by.cl{{background:#c96442}}.by.gpt{{background:#10a37f}}h3.sub{{font-size:15px;margin:14px 0 2px;color:#334155}}.mname{{width:150px}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.mname{{width:96px;flex-shrink:0}}.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
+*{{box-sizing:border-box}}body{{font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#172033;background:#f5f6fa;margin:0}}main{{max-width:1000px;margin:auto;padding:28px 18px 50px}}h1{{font-size:30px;line-height:1.2;margin:8px 0}}h2{{font-size:19px;margin:0 0 14px}}p{{margin:8px 0}}.muted{{color:#64748b;font-size:13px}}.eyebrow{{font-size:13px;color:#47657b;font-weight:700}}.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:24px 0}}.kpi,section{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:18px}}.kpi strong{{display:block;font-size:25px;line-height:1.35}}section{{margin:16px 0}}.scroll{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}}th,td{{padding:9px 10px;border-bottom:1px solid #e9ecf2}}th{{background:#f1f4f8;color:#465569}}.draw{{display:flex;align-items:center;gap:7px;padding:10px 0;border-bottom:1px solid #edf0f4}}.ball{{width:34px;height:34px;display:inline-grid;place-items:center;color:white;border-radius:50%;font-variant-numeric:tabular-nums}}.front{{background:#bd4149}}.back{{background:#306bb3}}.sep{{width:6px}}.num{{width:24px;color:#64748b}}.ask .muted{{color:#2d5a40}}.guide{{background:#fff;border:1px solid #e1e5ed;border-radius:15px;padding:14px 18px;margin:16px 0}}.guide ol{{padding-left:20px;margin:8px 0}}.guide li{{margin:4px 0}}.winbox{{background:#fff4d6;border:3px solid #e0a100;border-radius:15px;padding:16px 18px;margin:16px 0}}.winbox h2{{color:#9a5b00;font-size:22px}}.win{{background:#d93025;color:#fff;border-radius:8px;padding:2px 8px;margin-left:8px;font-size:14px;white-space:nowrap}}.nowin{{background:#fff;border:1px solid #e1e5ed;border-radius:12px;padding:10px 14px}}.mname{{width:118px;font-size:13px;line-height:1.3}}.hit{{outline:3px solid #f2b200;outline-offset:1px}}.hits{{margin-left:8px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums}}details{{border-top:1px solid #e9ecf2;padding:8px 0}}summary{{cursor:pointer;padding:4px 0}}.alert{{background:#fde8e8;border:3px solid #d93025;border-radius:15px}}.alert h2{{color:#b3261e}}.okline{{background:#e8f5ee;border-radius:10px;padding:8px 12px}}.alertline{{background:#fde8e8;border-radius:10px;padding:8px 12px}}table.compact{{white-space:normal}}table.compact td,table.compact th{{padding:8px 7px;vertical-align:top}}@media(max-width:500px){{table.compact{{font-size:13px}}}}.ver{{display:inline-block;border:1px solid #c96442;color:#c96442;border-radius:6px;padding:0 5px;font-size:12px;font-weight:600;line-height:1.5}}.pass{{background:#137333;color:#fff;border-radius:6px;padding:1px 8px}}.bad{{color:#b3261e}}.by{{display:inline-block;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;color:#fff;line-height:1.6}}.by.cl{{background:#c96442}}.by.gpt{{background:#10a37f}}h3.sub{{font-size:15px;margin:14px 0 2px;color:#334155}}.mname{{width:150px}}.note{{border-left:3px solid #547590;padding:5px 12px;background:#edf3f7}}@media(max-width:500px){{.mname{{width:96px;flex-shrink:0}}.ball{{width:29px;height:29px}}.draw{{gap:4px}}main{{padding:18px 12px}}}}
 </style></head><body><main>
 <header><div class="eyebrow">历史统计 · 独立留出检验</div><h1>超级大乐透 V2.2</h1><p class="muted">更新：{E(dt.datetime.now(ZONE).strftime('%Y-%m-%d %H:%M 北京'))} · {E(dt.datetime.now(ZoneInfo('America/Toronto')).strftime('%m-%d %H:%M 多伦多'))}</p></header>
 <div class="kpis"><div class="kpi"><span class="muted">当前期数</span><strong>{len(d):,}</strong></div><div class="kpi"><span class="muted">最后开奖</span><strong>{E(latest.issue)}</strong><span>{E(latest.date)}</span></div><div class="kpi"><span class="muted">最新号码</span><div>{E(actual)}</div></div><div class="kpi"><span class="muted">及格线（比随机好）</span><strong>{len(passed)} 个达标</strong><span class="muted">共比较 {live_k} 个号码来源</span></div></div>
@@ -887,6 +904,11 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 <li><b>集成模型</b>：把在验证期表现好的模型按权重合起来。</li>
 </ul>
 <p>每个模型都在过去500期上做过回测，网页里的“回测”数字只作参考；正数表示比机选好，负数表示不如机选。所有模型的号码都在开奖前锁定，开奖后自动对奖，记在“实时成绩与及格线”和“历史对照”里。模型5注取的是回测成绩排前5的模型。</p>
+<p><b>版本记录：</b></p>
+<ul>
+<li><b>旧版（V2.1/V2.2，26146–27001期）</b>：用全部历史（2007年起）训练。</li>
+<li><b>新版（V2.3，2026年12月30日决定，27002期起）</b>：只用2014年以后的数据训练。理由：物理偏差检验发现，2007–2013年前区的大号明显偏多，2013年下半年以后消失；继续用旧数据，模型会一直偏爱现在已经不再偏多的大号。这个改动来自偏差检验，不是看哪个模型成绩好挑的。模型种类和设置都没变。</li>
+</ul>
 <p><b>我们的规矩（2026年12月30日起）：</b></p>
 <ol>
 <li><b>只看实时成绩</b>：只有开奖前锁定、开奖后对奖的号码才算成绩；回测只作参考。</li>
@@ -897,19 +919,19 @@ def make_html(d,status,bt,weights,tests,meta,target,day,entry,scored,note,foreca
 </details>
 {alert_html}{banner}
 <p class="note">{E(status)}</p>
-<section><h2>第 {E(target)} 期 <span class='by cl'>Claude</span> 模型5注参考号码</h2><p class='muted'>预计开奖日：{E(day)}（以官方为准）</p>{five_html}</section>
+<section><h2>第 {E(target)} 期 <span class='by cl'>Claude</span> 模型5注参考号码 <span class='ver'>{ver(target) if frozen else '新版'}</span></h2><p class='muted'>预计开奖日：{E(day)}（以官方为准）</p>{five_html}</section>
 <section><h2>第 {E(target)} 期 <span class='by gpt'>ChatGPT</span> 模型6组参考号码</h2>{gpt_html}</section>
 <section><h2>第 {E(target)} 期 随机对照号码（6组机选）</h2><p>预计开奖日：{E(day)}（以官方为准）。{E(note)}</p>{picks}<p class="muted">这6组是电脑随机抽的，相当于机选，作为“对照组”：长期比较模型5注与机选的命中，就能看出模型有没有用。单注一等奖概率 1/21,425,712。</p></section>
-<section><h2>第 {E(target)} 期 <span class='by cl'>Claude</span> 各模型号码</h2>{model_html}</section>
+<section><h2>第 {E(target)} 期 <span class='by cl'>Claude</span> 各模型号码 <span class='ver'>{ver(target) if frozen else '新版'}</span></h2>{model_html}</section>
 <section id="live"><h2>实时成绩与及格线</h2>{live_html}</section>
 <section id="bias"><h2>号码球是否均匀（物理偏差检验）</h2>{bias_html}</section>
 <section><h2>历史对照：每期各模型号码与开奖</h2>{history_html}</section>
 <section><h2>最近20期开奖号码</h2>{recent_html}</section>
-<section><h2>回测成绩（用历史数据模拟，仅供参考）</h2><p class="note">回测不算实时成绩：回测时模型能“看到”历史，成绩再好看也可能只是过拟合（碰巧适应了过去）。实时成绩只看开奖前锁定的号码，见上面的“实时成绩与及格线”。</p><p>训练 {meta['train_n']} 期（前300期暖机）；验证期 {E(meta['validation_start'])}–{E(meta['validation_end'])}；独立留出 {E(meta['holdout_start'])}–{E(meta['holdout_end'])}（500期）。100/300期为重叠子集；与V1.1已经检查过的500期大量重叠，不构成新的独立前瞻验证。Brier 改善为正表示概率误差低于均匀基准，不等于中奖概率改善。</p>{models}<p class="muted">模型间命中p值作Holm校正。概率相同的号码按随机顺序取，等概率基准因此等同随机选号。理论平均命中 {25/35+4/12:.4f}。</p><p class="note">仅比较历史留出结果，未确认可重复预测优势。{E(optional)}</p></section>
+<section><h2>回测成绩（用历史数据模拟，仅供参考）</h2><p class="note">回测不算实时成绩：回测时模型能“看到”历史，成绩再好看也可能只是过拟合（碰巧适应了过去）。实时成绩只看开奖前锁定的号码，见上面的“实时成绩与及格线”。</p><p>用2014年以来的数据：训练 {meta['train_n']} 期（前300期暖机）；验证期 {E(meta['validation_start'])}–{E(meta['validation_end'])}；独立留出 {E(meta['holdout_start'])}–{E(meta['holdout_end'])}（500期）。100/300期为重叠子集；与V1.1已经检查过的500期大量重叠，不构成新的独立前瞻验证。Brier 改善为正表示概率误差低于均匀基准，不等于中奖概率改善。</p>{models}<p class="muted">模型间命中p值作Holm校正。概率相同的号码按随机顺序取，等概率基准因此等同随机选号。理论平均命中 {25/35+4/12:.4f}。</p><p class="note">仅比较历史留出结果，未确认可重复预测优势。{E(optional)}</p></section>
 <section><h2>验证集收缩集成权重</h2><p>单独验证窗口决定权重，至少80%保留均匀基准，其余最多20%分给验证期改善的模型。绝不使用最后500期拟合权重。</p>{weight_table}</section>
 <section><h2>实时概率评分（Brier，技术指标）</h2><p>{E(forecast_note)}</p>{forecast_html}<p class="muted">冻结47球边际概率用于下期Brier评分。不能据此声称完整组合中奖概率提高；未来不改写历史预测。</p></section>
 <section><h2>6组机选逐期命中</h2>{score_html}<p class="muted">仅记录前后区命中个数，不计算奖金，也不表示有实际投注。旧参考保持原样。</p></section>
-<section><h2>随机性统计检验</h2>{s}<p class="muted">历史分布偏离不证明未来可预测。第三方档案需逐期官方核实；自动更新需至少两个来源（网易彩票、一定牛、两个开源档案）号码一致；手动录入的期号会单独标记，之后自动核对。数据来源：网易彩票、一定牛、开源档案（ashin005、gudaoxuri）。</p></section>
+<section><h2>随机性统计检验（2014年以来）</h2>{s}<p class="muted">历史分布偏离不证明未来可预测。第三方档案需逐期官方核实；自动更新需至少两个来源（网易彩票、一定牛、两个开源档案）号码一致；手动录入的期号会单独标记，之后自动核对。数据来源：网易彩票、一定牛、开源档案（ashin005、gudaoxuri）。</p></section>
 </main></body></html>"""
     atomic_text(OUT/"DLT_V22_Report.html",description)
 
@@ -926,7 +948,7 @@ def main():
     d,status,verified=refresh(args.offline);print(status,flush=True)
     target,day,entry,scored,note=log_references(d,verified,args.offline)
     print("正在进行训练、验证集权重拟合和最后500期独立测试……",flush=True)
-    bt,weights,tests,meta,forward=evaluate(d,not args.basic)
+    bt,weights,tests,meta,forward=evaluate(d[d.date>=TRAIN_FROM].reset_index(drop=True),not args.basic)
     forecast_note,forecast_scores=freeze_forecast(d,verified,args.offline,target,day,meta,weights,forward)
     glog=sync_chatgpt(d)
     rules=check_rules(d)
